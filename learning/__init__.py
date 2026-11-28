@@ -1,1 +1,1 @@
-"""Camera-based gate racing with Gazebo and Betaflight SITL."""
+"""PPO training for the Ghost Racer gate course."""

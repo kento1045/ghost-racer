@@ -1,0 +1,15 @@
+services:
+  sim:
+    image: ghost-racer-sitl:local
+    platform: linux/amd64
+    pull_policy: never
+    init: true
+    working_dir: /workspace
+    command: ["/usr/bin/python3", "-u", "-m", "sim_env.worker"]
+    volumes:
+      - ..:/workspace:ro
+    environment:
+      GZ_SIM_RESOURCE_PATH: /workspace/sim_env/models:/home/devpod/aeroloop_gazebo/models
+      SDF_PATH: /workspace/sim_env/models:/home/devpod/aeroloop_gazebo/models
+      GZ_SIM_SYSTEM_PLUGIN_PATH: /home/devpod/aeroloop_gazebo/plugins/build
+      PYTHONDONTWRITEBYTECODE: "1"

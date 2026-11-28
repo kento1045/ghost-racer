@@ -22,10 +22,7 @@ RUN git apply /tmp/sitl-clock.patch && git apply /tmp/sitl-step.patch && make -j
 
 FROM ${UPSTREAM}
 USER root
-RUN apt-get update && apt-get install -y --no-install-recommends \
-        python3-gz-transport13 python3-gz-msgs10 python3-pil libgl1-mesa-dri && \
-    rm -rf /var/lib/apt/lists/* && \
-    /usr/bin/python3 -c 'from gz.transport13 import Node; from gz.msgs10.image_pb2 import Image; from PIL import Image as PILImage'
+RUN /usr/bin/python3 -c 'import numpy; from gz.sim8 import Link, TestFixture'
 COPY rotors /tmp/whoop-rotors
 RUN cmake -S /tmp/whoop-rotors -B /tmp/whoop-build -DCMAKE_BUILD_TYPE=Release && \
     cmake --build /tmp/whoop-build -j2 && install /tmp/whoop-build/libWhoopRotors.so /usr/local/lib/

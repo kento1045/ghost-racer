@@ -1,11 +1,12 @@
-PYTHON ?= python3
-.DEFAULT_GOAL := start
+PYTHON ?= python3.11
 VENV := .venv/bin/python
-LEARN := $(VENV) -m learning.train
-.PHONY: start setup build up stop logs smoke demo train evaluate
+ARGS ?=
+.DEFAULT_GOAL := start
+.PHONY: start setup build train evaluate test
 
-start: setup up
-	@echo '周回学習: http://127.0.0.1:8766/'
+start: setup
+	./sim_env/scripts/build.sh --ensure
+	$(VENV) -m learning.portal
 
 setup: .venv/.installed
 
@@ -15,27 +16,13 @@ setup: .venv/.installed
 	touch $@
 
 build:
-	./scripts/build.sh
-
-up:
-	@./scripts/build.sh --ensure
-	@mkdir -p runs
-	docker compose up --build -d --wait --wait-timeout 180
-
-stop:
-	docker compose down
-
-logs:
-	docker compose logs -f sim
-
-smoke: setup
-	$(VENV) scripts/smoke.py
-
-demo: setup
-	$(LEARN) baseline --frame runs/gate.png
+	./sim_env/scripts/build.sh
 
 train: setup
-	$(LEARN) train --output runs/ppo.zip
+	$(VENV) -m learning.train train $(ARGS)
 
 evaluate: setup
-	$(LEARN) evaluate --model runs/ppo.zip --frame runs/evaluation.png
+	$(VENV) -m evaluation.evaluate $(ARGS)
+
+test: setup
+	$(VENV) -m unittest learning.test_racing

@@ -26,6 +26,7 @@ class WhoopRotors final : public sim::System, public sim::ISystemConfigure,
   sim::Link body;
   double thrustCoefficient = 3e-7;
   double torqueArm = .003;
+  double dragCoefficient = .0015;
 public:
   void Configure(const sim::Entity &entity, const std::shared_ptr<const sdf::Element> &params,
                  sim::EntityComponentManager &ecm, sim::EventManager &) override {
@@ -34,6 +35,7 @@ public:
     body.EnableVelocityChecks(ecm);
     thrustCoefficient = params->Get<double>("thrust_coefficient", thrustCoefficient).first;
     torqueArm = params->Get<double>("torque_arm", torqueArm).first;
+    dragCoefficient = params->Get<double>("drag_coefficient", dragCoefficient).first;
     for (auto &r : rotors)
       r.shaft = model.JointByName(ecm, r.name + "_shaft");
   }
@@ -61,7 +63,7 @@ public:
     }
     Vector3d drag;
     if (auto velocity = body.WorldLinearVelocity(ecm))
-      drag = -.0015 * velocity->Length() * (*velocity);
+      drag = -dragCoefficient * velocity->Length() * (*velocity);
     body.AddWorldWrench(ecm, orientation.RotateVector(force) + drag,
                         orientation.RotateVector(torque));
   }

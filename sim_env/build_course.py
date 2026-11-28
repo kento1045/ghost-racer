@@ -48,6 +48,7 @@ def build_world(course, rng, randomize, airframe=None):
       </spherical_coordinates>
       <plugin filename="gz-sim-physics-system" name="gz::sim::systems::Physics"/>
       <plugin filename="gz-sim-imu-system" name="gz::sim::systems::Imu"/>
+      <plugin filename="gz-sim-user-commands-system" name="gz::sim::systems::UserCommands"/>
       <scene><ambient>0.55 0.55 0.55 1</ambient><background>0.65 0.72 0.80 1</background>
         <shadows>false</shadows></scene>
       <light name="ceiling_light" type="directional">

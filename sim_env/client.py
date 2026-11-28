@@ -1,4 +1,4 @@
-"""A training-owned simulator. Each reset starts a fresh physics world and FC."""
+"""A training-owned container with a persistent Gazebo world and flight controller."""
 import json
 from pathlib import Path
 import select
@@ -14,16 +14,16 @@ class Simulator:
         self.name = f"ghost-racer-{uuid4().hex}"
 
     def reset(self, **episode):
-        self.close()
-        self.process = subprocess.Popen(
-            ["docker", "compose", "-f", str(ROOT / "sim_env/compose.yaml"), "run", "--rm", "--no-deps", "--name", self.name, "-T", "sim"],
-            cwd=ROOT,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            text=True,
-            bufsize=1,
-        )
-        return self._exchange(episode, timeout=120)
+        if self.process is None:
+            self.process = subprocess.Popen(
+                ["docker", "compose", "-f", str(ROOT / "sim_env/compose.yaml"), "run", "--rm", "--no-deps", "--name", self.name, "-T", "sim"],
+                cwd=ROOT,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                text=True,
+                bufsize=1,
+            )
+        return self._exchange(dict(reset=episode), timeout=120)
 
     def _exchange(self, value, timeout):
         try:

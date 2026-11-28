@@ -1,16 +1,27 @@
-"""One isolated Gazebo/Betaflight episode, stepped by the training process."""
+"""Persistent Gazebo/SITL; replace only the airframe between isolated episodes.
+
+The world clock stays monotonic for the FC scheduler. Each reset disarms the FC,
+replaces the model (including contacts, rotors and randomized physics), clears
+bridge noise/delay/battery state, settles the sensors, then arms for launch.
+Course geometry and FC settings remain fixed for the lifetime of a worker.
+"""
 import json
 import os
 from pathlib import Path
 import sys
 import tempfile
+import xml.etree.ElementTree as ET
 
 from gz.math7 import Pose3d, Vector3d
+from gz.msgs10.boolean_pb2 import Boolean
+from gz.msgs10.entity_pb2 import Entity
+from gz.msgs10.entity_factory_pb2 import EntityFactory
 from gz.sim8 import Link, Model, TestFixture, World, world_entity
+from gz.transport13 import Node
 import numpy as np
 
 from sim_env.build_course import build_world
-from sim_env.sitl import FlightController, channels
+from sim_env.sitl import FlightController, NEUTRAL, channels
 
 PHYSICS_STEPS = 10  # 10 x 2 ms per control decision
 
@@ -26,15 +37,19 @@ class WorldRunner:
         self.impulse = None
         self.positions = None
         self.state = None
+        self.node = Node()
         self.fixture = TestFixture(str(path))
         self.fixture.on_pre_update(self.prepare)
         self.fixture.on_post_update(self.measure)
         self.fixture.finalize()
 
     def prepare(self, info, ecm):
-        if self.model is None:
+        if self.model is None or not self.model.valid(ecm):
             world = World(world_entity(ecm))
-            self.model = Model(world.model_by_name(ecm, "whoop"))
+            entity = world.model_by_name(ecm, "whoop")
+            self.model = Model(entity) if entity else None
+            if self.model is None:
+                return
             self.body = Link(self.model.link_by_name(ecm, "body"))
             self.body.enable_velocity_checks(ecm)
         if self.initial is not None:
@@ -53,6 +68,8 @@ class WorldRunner:
             self.impulse = None
 
     def measure(self, info, ecm):
+        if self.model is None or not self.model.valid(ecm):
+            return
         pose = self.body.world_pose(ecm)
         q = pose.rot()
         rates = q.rotate_vector_reverse(self.body.world_angular_velocity(ecm))
@@ -71,60 +88,120 @@ class WorldRunner:
         if not self.fixture.server().run(True, ticks, False):
             raise RuntimeError("Gazebo failed to advance")
 
+    def request(self, operation, message):
+        ok, response = self.node.request(
+            f"/world/race/{operation}", message, type(message), Boolean, 5000
+        )
+        if not ok or not response.data:
+            raise RuntimeError(f"Gazebo model {operation} failed")
 
-def episode(request, output):
-    seed, randomize = request["seed"], request["randomize"]
-    rng = np.random.default_rng(seed)
-    with tempfile.TemporaryDirectory(prefix="race-") as directory:
+    def replace_airframe(self, sdf):
+        self.positions = self.initial = self.impulse = None
+        self.request("remove", Entity(name="whoop", type=Entity.MODEL))
+        for _ in range(100):
+            self.advance(1)
+            if self.model is None:
+                break
+        else:
+            raise RuntimeError("Gazebo did not remove the previous airframe")
+        self.state = None
+        model_sdf = ET.Element("sdf", version="1.9")
+        model_sdf.append(ET.fromstring(sdf).find("world/model[@name='whoop']"))
+        self.request("create", EntityFactory(sdf=ET.tostring(model_sdf, encoding="unicode")))
+        for _ in range(100):
+            self.advance(1)
+            if self.state is not None:
+                return
+        raise RuntimeError("Gazebo did not create the next airframe")
+
+
+class Session:
+    def __init__(self, request, directory):
+        self.course = request["course"]
+        self.settings = request.get("betaflight")
+        self.rng = np.random.default_rng(request["seed"])
         path = Path(directory, "race.sdf")
-        path.write_text(build_world(request["course"], rng, randomize, request.get("airframe")))
-        fc = FlightController(directory, seed, randomize, request.get("betaflight"))
+        path.write_text(build_world(self.course, self.rng, request["randomize"], request.get("airframe")))
+        self.fc = FlightController(directory, request["seed"], request["randomize"], self.settings)
         try:
-            world = WorldRunner(path)
-            world.advance(1250)  # Gyro calibration and the FC arming grace period.
-            for _ in range(12):
-                fc.check()
-                fc.sticks[4] = 1000
-                world.advance(100)
-                fc.sticks[4] = 2000
-                world.advance(200)
-                if fc.armed(world.state["timestamp"], require_all=True):
+            self.world = WorldRunner(path)
+        except BaseException:
+            self.fc.close()
+            raise
+        self.first = True
+
+    def reset(self, request):
+        if request["course"] != self.course or request.get("betaflight") != self.settings:
+            raise ValueError("Close the simulator before changing its course or Betaflight settings")
+        self.randomize = request["randomize"]
+        self.fc.check()
+        self.fc.sticks[:] = NEUTRAL
+        if self.first:
+            self.world.advance(1250)  # Gyro calibration and the FC arming grace period, once.
+            self.first = False
+        else:
+            for _ in range(10):
+                self.world.advance(50)
+                if self.fc.disarmed(self.world.state["timestamp"]):
                     break
             else:
-                raise RuntimeError("Betaflight failed to arm")
-            fc.sticks[:] = channels(request["action"])
-            world.initial = request["launch"]
-            world.advance(2)
-            print(
-                json.dumps(dict(world.state, armed=True), allow_nan=False), file=output, flush=True
-            )
+                raise RuntimeError("Betaflight failed to disarm before reset")
+            self.fc.reset_noise(request["seed"], self.randomize, reset_fc=True)
+            self.rng = np.random.default_rng(request["seed"])
+            sdf = build_world(self.course, self.rng, self.randomize, request.get("airframe"))
+            self.world.replace_airframe(sdf)
+            # Low throttle clears PID I terms; stationary samples flush sensor filters.
+            self.world.advance(250)
+        for _ in range(12):
+            self.fc.check()
+            self.fc.sticks[4] = 1000
+            self.world.advance(100)
+            self.fc.sticks[4] = 2000
+            self.world.advance(200)
+            if self.fc.armed(self.world.state["timestamp"], require_all=True):
+                break
+        else:
+            raise RuntimeError("Betaflight failed to arm")
+        self.fc.sticks[:] = channels(request["action"])
+        self.world.initial = request["launch"]
+        self.world.advance(2)
+        return dict(self.world.state, armed=True)
+
+    def step(self, action):
+        self.fc.check()
+        self.world.positions = []
+        delay = int(self.rng.integers(0, 4)) if self.randomize else 0
+        if delay:
+            self.world.advance(delay)
+        self.fc.sticks[:] = channels(action)
+        self.world.advance(PHYSICS_STEPS - delay)
+        return dict(self.world.state, positions=self.world.positions,
+                    armed=self.fc.armed(self.world.state["timestamp"]))
+
+
+def serve(output):
+    session = None
+    with tempfile.TemporaryDirectory(prefix="race-") as directory:
+        try:
             for line in sys.stdin:
-                world.positions = []
-                action = json.loads(line)
-                fc.check()
-                delay = int(rng.integers(0, 4)) if randomize else 0
-                if delay:
-                    world.advance(delay)
-                fc.sticks[:] = channels(action)
-                world.advance(PHYSICS_STEPS - delay)
-                print(
-                    json.dumps(
-                        dict(
-                            world.state,
-                            positions=world.positions,
-                            armed=fc.armed(world.state["timestamp"]),
-                        ),
-                        allow_nan=False,
-                    ),
-                    file=output,
-                    flush=True,
-                )
+                message = json.loads(line)
+                if isinstance(message, dict) and "reset" in message:
+                    request = message["reset"]
+                    if session is None:
+                        session = Session(request, directory)
+                    sample = session.reset(request)
+                elif isinstance(message, list) and session is not None:
+                    sample = session.step(message)
+                else:
+                    raise ValueError("Expected an episode reset or an action after reset")
+                print(json.dumps(sample, allow_nan=False), file=output, flush=True)
         finally:
-            fc.close()
+            if session is not None:
+                session.fc.close()
 
 
 if __name__ == "__main__":
     # Gazebo plugins log from C++. Reserve the original stdout for JSON replies.
     with os.fdopen(os.dup(1), "w") as output:
         os.dup2(2, 1)
-        episode(json.loads(input()), output)
+        serve(output)

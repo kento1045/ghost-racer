@@ -17,7 +17,8 @@ COPY --from=source /tmp/betaflight /tmp/betaflight
 WORKDIR /tmp/betaflight
 COPY sitl-clock.patch /tmp/sitl-clock.patch
 COPY sitl-step.patch /tmp/sitl-step.patch
-RUN git apply /tmp/sitl-clock.patch && git apply /tmp/sitl-step.patch && make -j4 CONFIG=SITL_GAZEBO OPTIONS=SITL_STATIC LTO=no && \
+COPY sitl-reset.patch /tmp/sitl-reset.patch
+RUN git apply /tmp/sitl-clock.patch && git apply /tmp/sitl-step.patch && git apply /tmp/sitl-reset.patch && make -j4 CONFIG=SITL_GAZEBO OPTIONS=SITL_STATIC LTO=no && \
     install -m 0755 obj/main/betaflight_SITL_SITL_GAZEBO.elf /usr/local/bin/betaflight-sitl
 
 FROM ${UPSTREAM}

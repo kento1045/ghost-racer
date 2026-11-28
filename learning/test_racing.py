@@ -2,7 +2,12 @@
 from dataclasses import replace
 from tempfile import TemporaryDirectory
 from pathlib import Path
+import io
 import json
+import os
+import struct
+import subprocess
+from time import monotonic
 import unittest
 from unittest.mock import patch
 
@@ -15,8 +20,96 @@ import torch
 from ghost_racer.model import Actor, HIDDEN, command, observation
 from ghost_racer.pose_estimation.ekf import EKF, EKFConfig, EKFState, MockEKFConfig
 from learning.env import GateEnv, estimator_gate, state_from_truth
-from sim_env.circuit import crossing, gate_axes, load_course, touches_gate
-from sim_env.sitl import channels
+from sim_env.circuit import crossing, gate_axes, launch, load_course, touches_gate
+from sim_env.client import Simulator
+from sim_env.sitl import EpisodeNoise, MOTORS, channels
+
+
+class SimulatorTests(unittest.TestCase):
+    def test_resets_share_one_process_and_close_releases_it(self):
+        with patch("sim_env.client.subprocess.Popen") as popen, \
+                patch("sim_env.client.select.select", return_value=([True], [], [])):
+            process = popen.return_value
+            process.stdin = io.StringIO()
+            process.stdout = io.StringIO('{"timestamp":1}\n{"timestamp":2}\n{"timestamp":3}\n')
+            sim = Simulator()
+            self.assertEqual(sim.reset(seed=1)["timestamp"], 1)
+            self.assertEqual(sim.step(np.zeros(4))["timestamp"], 2)
+            self.assertEqual(sim.reset(seed=2)["timestamp"], 3)
+            popen.assert_called_once()
+            self.assertEqual(
+                [json.loads(line) for line in process.stdin.getvalue().splitlines()],
+                [{"reset": {"seed": 1}}, [0, 0, 0, 0], {"reset": {"seed": 2}}],
+            )
+            sim.close()
+            sim.close()
+            process.wait.assert_called_once_with(timeout=10)
+            self.assertIsNone(sim.process)
+
+    def test_worker_exit_is_not_silently_restarted(self):
+        with patch("sim_env.client.subprocess.Popen") as popen, \
+                patch("sim_env.client.select.select", return_value=([True], [], [])):
+            process = popen.return_value
+            process.stdin, process.stdout = io.StringIO(), io.StringIO("")
+            sim = Simulator()
+            with self.assertRaisesRegex(RuntimeError, "exited"):
+                sim.reset(seed=1)
+            popen.assert_called_once()
+            self.assertIsNone(sim.process)
+
+    def test_episode_noise_reset_discards_history_and_battery_drain(self):
+        packet = struct.pack("<7d", 20.0, 1, 2, 3, 4, 5, 6) + b"pose"
+        motors = MOTORS.pack(200, 300, 400, 500)
+        first = EpisodeNoise(7, True)
+        expected = first.sensor(packet), first.motors(motors)
+        for _ in range(100):
+            first.sensor(packet)
+            first.motors(motors)
+        self.assertLess(first.battery, 1)
+        reset = EpisodeNoise(7, True)
+        self.assertEqual((reset.sensor(packet), reset.motors(motors)), expected)
+        truth = EpisodeNoise(7, False)
+        self.assertEqual((truth.sensor(packet), truth.motors(motors)), (packet, motors))
+
+    @unittest.skipUnless(os.environ.get("GHOST_RACER_INTEGRATION") == "1",
+                         "Set GHOST_RACER_INTEGRATION=1 to run Gazebo/SITL reset checks")
+    def test_native_resets_keep_processes_and_clear_flight_state(self):
+        course = load_course()
+        _, initial = launch(course, np.random.default_rng(7))
+        sim = Simulator()
+        references, durations = {}, []
+        identity = None
+        try:
+            for index in range(8):
+                randomize = index % 3 == 1
+                started = monotonic()
+                sample = sim.reset(course=course, seed=7, randomize=randomize,
+                                   launch=initial, action=[0, 0, 0, .35])
+                durations.append(monotonic() - started)
+                processes = subprocess.check_output(
+                    ["docker", "top", sim.name, "-eo", "pid,comm"], text=True
+                )
+                if identity is None:
+                    identity = processes
+                self.assertEqual(processes, identity)
+                vector = np.concatenate([sample[key] for key in
+                                         ("position", "velocity", "orientation", "rates")])
+                if randomize in references:
+                    np.testing.assert_allclose(vector, references[randomize], atol=1e-5, rtol=0)
+                references[randomize] = vector
+                self.assertTrue(sample["armed"])
+                last_time = sample["timestamp"]
+                for _ in range(100):
+                    # Alternate floor impacts and tumbling flights before resetting.
+                    action = [.8, -.8, .8, .8] if index % 2 else [0, 0, 0, 0]
+                    sample = sim.step(np.array(action))
+                    self.assertGreater(sample["timestamp"], last_time)
+                    last_time = sample["timestamp"]
+            self.assertFalse(np.allclose(references[False], references[True], atol=1e-5))
+            self.assertLess(np.median(durations[1:]), durations[0])
+            print(f"\nReset seconds: cold={durations[0]:.3f}, warm median={np.median(durations[1:]):.3f}")
+        finally:
+            sim.close()
 
 
 class EstimatorTests(unittest.TestCase):

@@ -114,13 +114,59 @@ function lastApproach(data) {
   return label+' の中心まで最短 '+nearest.toFixed(2)+' m。記録真値に正方向の横断はありません。';
 }
 
+const observationLabels = [
+  '目標基準の位置 X (m)', '目標基準の位置 Y (m)', '目標基準の位置 Z (m)',
+  '目標基準の速度 X (m/s)', '目標基準の速度 Y (m/s)', '目標基準の速度 Z (m/s)',
+  'ロール (rad)', 'ピッチ (rad)', '目標相対ヨー (rad)',
+  '機体角速度 Roll (rad/s)', '機体角速度 Pitch (rad/s)', '機体角速度 Yaw (rad/s)',
+  '次ゲート相対位置 X (m)', '次ゲート相対位置 Y (m)', '次ゲート相対位置 Z (m)',
+  '次ゲート相対ヨー (rad)', '前回 Roll', '前回 Pitch', '前回 Yaw', '前回 Throttle',
+];
+const actionLabels = ['Roll', 'Pitch', 'Yaw', 'Throttle'];
+
+function inferenceTable(id, labels, frames, key) {
+  const body = document.getElementById(id);
+  const rows = labels.map((label, index) => {
+    const peak = key === 'action' ? 1 : frames.reduce((max, frame) => {
+      const value = frame[key]?.[index];
+      return Number.isFinite(value) ? Math.max(max, Math.abs(value)) : max;
+    }, 0) || 1;
+    const low = key === 'action' && index === 3 ? 0 : -peak, high = peak;
+    const zero = -low / (high - low) * 100;
+    const row = document.createElement('tr'), heading = document.createElement('th');
+    const plot = document.createElement('td'), value = document.createElement('td');
+    const track = document.createElement('div'), bar = document.createElement('span');
+    heading.scope = 'row'; heading.textContent = label;
+    track.className = 'inferenceTrack'; track.setAttribute('aria-hidden', 'true');
+    track.style.setProperty('--zero', zero+'%');
+    track.title = low+' ～ '+high;
+    track.append(bar); plot.append(track);
+    value.className = 'inferenceValue';
+    row.append(heading, plot, value);
+    return {row, value, bar, low, high, zero};
+  });
+  body.replaceChildren(...rows.map(item => item.row));
+  return frame => rows.forEach(({value, bar, low, high, zero}, index) => {
+    const values = frame[key], current = values?.[index];
+    bar.hidden = !Number.isFinite(current);
+    value.textContent = values === undefined ? '未記録' : values === null ? '推論なし' :
+      Number.isFinite(current) ? current.toFixed(4) : '不正な値';
+    value.title = Number.isFinite(current) ? String(current) : '';
+    if (!bar.hidden) {
+      const end = (current - low) / (high - low) * 100;
+      bar.style.left = Math.min(zero, end)+'%';
+      bar.style.width = Math.abs(end - zero)+'%';
+    }
+  });
+}
+
 // Playback uses recorded simulation timestamps, independently of the simulator.
 const updateReplay = (() => {
   const element = id => document.getElementById(id);
   const select = element('record'), seek = element('seek');
   const blue = '#82b8dc', amber = '#ffc477', green = '#90dfa8';
   let flight, request = 0, playing = false, started = 0, timeOrigin = 0, filesKey = null;
-
+  let drawInputs, drawOutputs;
 
   function draw() {
     if (!flight || element('replay').hidden) return;
@@ -151,6 +197,9 @@ const updateReplay = (() => {
     const values=f.action?.map(v=>v.toFixed(2)).join('  ') || '終了';
     element('readout').textContent='時刻 '+f.t.toFixed(2)+' s　入力の経過時間 '+Math.round((f.t-f.measured)*1000)+' ms　入力 '+(f.valid?'有効':'無効')+
       '\n目標 G'+(f.target+1)+'　通過 '+lapProgress(f.passed, flight.gates.length, flight.result.target_laps)+'　RPYT  '+values;
+    drawInputs(f); drawOutputs(f);
+    element('inferenceStatus').textContent = f.action === null ? '終了フレームでは推論を実行していません。' :
+      f.observation === undefined ? 'この記録には推論入力が保存されていません。再評価すると表示されます。' : '';
   }
   function stop(){playing=false;element('play').textContent='再生';}
   function tick(now){
@@ -186,6 +235,8 @@ const updateReplay = (() => {
       const [x0,x1]=extent(0),[y0,y1]=extent(1),[z0,z1]=extent(2);
       data.bounds={x0:x0-1,x1:x1+1,y0:y0-1,y1:y1+1,z0:Math.min(0,z0),z1:Math.max(1,z1+.2)};
       flight=data;seek.max=data.frames.length-1;seek.value=0;
+      drawInputs = inferenceTable('modelInputs', observationLabels, data.frames, 'observation');
+      drawOutputs = inferenceTable('modelOutputs', actionLabels, data.frames, 'action');
       element('player').hidden=false;element('empty').hidden=true;
       const r=data.result;
       const details = {floor:'床',ceiling:'天井',wall:'壁',gate_frame:'ゲート枠',angular_rate:'角速度超過',disarmed:'アーム解除'};

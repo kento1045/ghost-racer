@@ -58,6 +58,9 @@ class RaceEnv(gym.Env):
         self.laps = laps
         self.airframe = airframe or {}
         self.betaflight = betaflight or {}
+        tilt = radians(self.airframe.get("camera_tilt_deg", 0.0))
+        self.mock_config = replace(self.mock_config,
+                                   camera_forward_body=(np.cos(tilt), 0.0, -np.sin(tilt)))
         self.max_seconds = max_seconds
         self.max_steps = max_steps
         self.low, self.high = bounds(course)

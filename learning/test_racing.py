@@ -212,17 +212,36 @@ class Replay:
 
 class RaceTests(unittest.TestCase):
     def test_evaluation_records_the_input_and_outgoing_action(self):
-        from evaluation.evaluate import fly
+        from evaluation.evaluate import fly, save_json
         from sim_env.race import RaceEnv
 
         env = RaceEnv(load_course(), Replay(), max_steps=2)
-        action = torch.tensor([0., 0., 0., .35])
-        truth, mock = [fly(env, lambda obs: action, 7, source) for source in ("truth", "mock")]
-        for record in (truth, mock):
+        records = []
+        for source in ("truth", "mock"):
+            calls = []
+
+            def actor(obs):
+                action = torch.cat([obs[:3].tanh(), torch.tensor([.35])])
+                calls.append((obs.tolist(), action.tolist()))
+                return action
+
+            record = fly(env, actor, 7, source)
+            with TemporaryDirectory() as directory:
+                path = Path(directory) / "replay.json"
+                save_json(path, record)
+                record = json.loads(path.read_text())
+            records.append(record)
             self.assertEqual(record["result"]["reason"], "step_limit")
             self.assertEqual([f["t"] for f in record["frames"]], [0., .02, .04])
-            self.assertEqual(record["frames"][0]["action"], action.tolist())
+            self.assertEqual(len(calls), 2)
+            for frame, (inputs, outputs) in zip(record["frames"][:-1], calls):
+                self.assertEqual(len(frame["observation"]), 20)
+                self.assertEqual(frame["observation"], inputs)
+                self.assertEqual(frame["action"], outputs)
+            self.assertEqual(record["frames"][1]["observation"][-4:], calls[0][1])
+            self.assertIsNone(record["frames"][-1]["observation"])
             self.assertIsNone(record["frames"][-1]["action"])
+        truth, mock = records
         a, b = truth["frames"][0], mock["frames"][0]
         np.testing.assert_allclose(a["truth"], b["truth"])
         np.testing.assert_allclose(a["estimate"], a["truth"])

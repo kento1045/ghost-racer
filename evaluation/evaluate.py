@@ -1,4 +1,4 @@
-"""Evaluate a frozen actor and save one replay for every completed episode."""
+"""Evaluate a frozen actor, recording pre-normalization inputs and RPYT outputs."""
 import argparse
 from collections import Counter
 from dataclasses import asdict
@@ -26,7 +26,8 @@ def frame(env):
     north, east, down = state.position
     return dict(t=env.sample["timestamp"] - env.start, truth=env.sample["position"],
                 estimate=[east, north, -down], measured=state.timestamp - env.start,
-                valid=state.is_valid, target=env.target, passed=env.passed, action=None)
+                valid=state.is_valid, target=env.target, passed=env.passed,
+                observation=None, action=None)
 
 
 @torch.inference_mode()
@@ -35,6 +36,7 @@ def fly(env, actor, seed, source, on_step=None):
     frames = [frame(env)]
     score = 0.
     while True:
+        frames[-1]["observation"] = obs.tolist()
         action = actor(torch.from_numpy(obs)).numpy()
         frames[-1]["action"] = action.tolist()
         obs, reward, terminated, truncated, info = env.step(action)
@@ -106,7 +108,8 @@ def main(argv=None):
     course = args.course.resolve().stem
     conditions = dict(airframe=env.airframe, betaflight=env.betaflight, laps=args.laps, course=course, layout=env.course, source=args.source, seed=args.seed,
                       episodes=args.episodes, seconds=args.seconds, max_steps=args.max_steps,
-                      mock=asdict(cfg or MockEKFConfig()) if args.source == "mock" else None)
+                      mock={**asdict(cfg or MockEKFConfig()),
+                            "camera_forward_body": list(env.mock_config.camera_forward_body)} if args.source == "mock" else None)
     records = []
     try:
         for i in range(args.episodes):

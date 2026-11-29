@@ -9,6 +9,7 @@ def field(label, default, low, high, step="any"):
 
 
 AIRFRAME = {
+    "camera_tilt_deg": field("カメラ固定角度 (°)", 0., -45, 90),
     "mass_g": field("全備質量 (g)", 26., 5, 100),
     "ixx": field("機体慣性 Ixx (kg·m²)", 8.2e-6, 1e-8, 0.001),
     "iyy": field("機体慣性 Iyy (kg·m²)", 8.6e-6, 1e-8, 0.001),

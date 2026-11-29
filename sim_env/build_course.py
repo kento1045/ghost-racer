@@ -95,6 +95,9 @@ def build_world(course, rng, randomize, airframe=None):
             box(link, f"bar_{sign}", (RAIL, w, RAIL), (0, 0, sign * (h + RAIL) / 2), ORANGE)
 
     model = ET.parse(ROOT / "models/whoop/model.sdf").getroot().find("model")
+    tilt = radians((airframe or {}).get("camera_tilt_deg", 0.0))
+    model.find("link[@name='body']/visual[@name='camera_housing']/pose").text = numbers(
+        (0.011, 0, 0.010, 0, -tilt, 0))
     if airframe:
         body = model.find("link[@name='body']/inertial")
         rotor_mass = sum(float(link.findtext("inertial/mass")) for link in model.findall("link")

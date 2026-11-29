@@ -13,7 +13,7 @@ main{max-width:1080px;min-height:0;margin:16px 0 0;padding:0 24px 24px}
 h1{font-size:clamp(28px,4vw,44px);letter-spacing:-.04em;margin:0 0 28px}
 .grid{display:grid;grid-template-columns:10rem minmax(0,1fr);gap:18px;height:100%;min-height:0}
 section{background:var(--panel);border:1px solid var(--line);border-radius:0;padding:24px 8px 24px 24px;min-width:0;min-height:0;overflow:hidden}
-#sectionContent{height:100%;overflow-y:auto;overscroll-behavior:contain;padding-right:16px}
+#sectionContent{height:100%;overflow-y:auto;overscroll-behavior:contain;scrollbar-gutter:stable;padding-right:16px}
 h2{font-size:19px;margin:0 0 18px}
 .modes{display:flex;flex-direction:column;align-self:start;gap:4px}
 button,input,select{font:inherit}
@@ -44,12 +44,26 @@ button:disabled{cursor:default;opacity:.5}
 #flightMap{height:330px}#altitude{height:185px;margin-top:12px}.controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:12px 0}
 .controls input{flex:1;min-width:80px}
 #readout{font:14px/1.8 "IBM Plex Mono",monospace;white-space:pre-wrap}
+#inference{margin-top:20px}#inference p{font-size:14px;color:var(--muted)}
+.inferenceGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));gap:20px;align-items:start}
+.inferenceTable{width:100%;border-collapse:collapse;font-size:12px;table-layout:fixed}
+.inferenceTable caption{text-align:left;font-size:16px;font-weight:600;margin-bottom:8px}
+.inferenceTable th,.inferenceTable td{border-bottom:1px solid var(--line);padding:5px 3px}
+.inferenceTable th{width:50%;text-align:left;font-weight:400;overflow-wrap:anywhere}
+.inferenceValue{width:26%;text-align:right;font-family:monospace;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.inferenceTrack{position:relative;height:12px;background:var(--bg)}
+.inferenceTrack::after{content:"";position:absolute;left:var(--zero);top:0;height:100%;border-left:1px solid var(--muted)}
+.inferenceTrack span{position:absolute;height:100%;background:#ffc477}
+#modelOutputs .inferenceTrack span{background:#90dfa8}
 #advanced details{margin:10px 0;border:1px solid var(--line);padding:10px 14px}
 #advanced summary{cursor:pointer;font-weight:650}
 #advanced p,#flightBudget{color:var(--muted);font-size:14px}
 #advanced fieldset{margin:0;padding:0 0 10px;border:0}
 .configFields{display:grid;gap:4px 14px;grid-template-columns:repeat(auto-fit,minmax(min(185px,100%),1fr))}
-#advanced input,#advanced select{height:40px}
+.configFields>div{min-width:0;display:flex;flex-direction:column;justify-content:flex-end}
+#advanced input,#advanced select{height:40px;min-width:0}
+#cameraFields{grid-template-columns:repeat(2,minmax(0,1fr))}
+@media(max-width:720px){#cameraFields{grid-template-columns:minmax(0,1fr)}}
 #advanced h2{margin:18px 0 6px}
 </style>
 <header>GHOST RACER</header>
@@ -90,7 +104,13 @@ button:disabled{cursor:default;opacity:.5}
 <div><label for="batchSize">ミニバッチサイズ</label><input id="batchSize" type="number" min="2" step="1" value="64" required></div>
 <div><label for="truthSteps">真値で学習するステップ数</label><input id="truthSteps" type="number" min="0" max="10000000" step="1" value="2048" required></div></div></fieldset>
 <p>真値での学習後、次の走行からEKFモックと機体・センサーのランダム化を適用します。</p></details>
-<details><summary>機体 · 質量、慣性、ローター</summary><p>65 mmの4ローター機。全備質量にはバッテリーとローターを含みます。推力はローター角速度の二乗に比例します。</p><div class="configFields" id="airframeFields"></div></details>
+<details id="airframePanel">
+<summary>機体設定</summary>
+<div class="configFields" id="cameraFields"></div>
+<p>カメラ固定角度は機体に対する取り付け角です。機体の前方を0°とし、正の値で上向きになります。FOVは視線を中心とする円錐の全角で、EKFモックのゲート可視判定に使います。</p>
+<div class="configFields" id="airframeFields"></div>
+<p>65 mmの4ローター機。全備質量にはバッテリーとローターを含みます。推力はローター角速度の二乗に比例します。</p>
+</details>
 <details><summary>Betaflight SITL · ACRO / ACTUAL Rates</summary><p>各軸のスティック中央の感度、最大角速度、ExpoとPIDのP・Iゲインを設定します。</p><div class="configFields" id="betaflightFields"></div></details>
 <details><summary>EKFモック · 観測誤差、ドリフト、検出</summary><p>観測ごとに指定した分布から誤差を生成します。ドリフトの増分は経過秒数の平方根に比例し、ゲートを検出すると設定した割合だけ誤差を補正します。真値評価ではモックを使いません。</p><div class="configFields" id="mockFields"></div></details>
 </div>
@@ -117,6 +137,16 @@ button:disabled{cursor:default;opacity:.5}
 <canvas id="altitude" aria-label="高度の推移"></canvas>
 <div class="controls"><button id="play">再生</button><button id="back" aria-label="前のフレーム">◀</button><button id="next" aria-label="次のフレーム">▶</button><input id="seek" type="range" min="0" value="0" aria-label="再生位置"></div>
 <div id="readout"></div>
+<div id="inference">
+<h2>AIモデルの推論入出力</h2>
+<p>再生位置の推論直前に渡した入力20値（モデル内部での正規化前）と、その推論が返した出力4値です。数値にカーソルを合わせると保存値を確認できます。</p>
+<p>位置・速度は目標ゲートのヨー方向を基準とするNED座標（Zは下向き）。位置は目標中心から機体まで、次ゲート相対位置・ヨーは目標から次ゲートまでを表します。機体角速度はFRD（前・右・下）です。</p>
+<p>入力バーは項目ごとに、この走行での絶対値の最大を左右の端とします。出力はRoll・Pitch・Yawが−1〜1、Throttleが0〜1。縦線は0です。</p>
+<p id="inferenceStatus" role="status"></p>
+<div class="inferenceGrid">
+<table class="inferenceTable"><caption>入力 · 観測ベクトル（20値）</caption><tbody id="modelInputs"></tbody></table>
+<table class="inferenceTable"><caption>出力 · RPYT指令（4値）</caption><tbody id="modelOutputs"></tbody></table>
+</div></div>
 </div></div>
 <p id="error" role="alert"></p>
 </div>
@@ -157,12 +187,23 @@ function setupSettings(definition) {
       } else Object.assign(input,{type:'number', min:spec.min, max:spec.max, step:spec.step, required:true});
       input.id = group+'-'+key;
       input.value = saved.settings?.[group]?.[key] ?? spec.default;
-      label.htmlFor = input.id; label.textContent = spec.label;
-      wrap.append(label,input); el(group+'Fields').append(wrap);
+      label.htmlFor = input.id;
+      label.textContent = key === 'camera_fov_deg' ? 'カメラFOV・視野角 (°)' : spec.label;
+      wrap.append(label,input);
+      if (key === 'camera_fov_deg' || key === 'camera_tilt_deg') el('cameraFields').append(wrap);
+      else el(group+'Fields').append(wrap);
     }
   }
   schema = definition;
 }
+el('airframePanel').addEventListener('toggle', event => {
+  if (!event.currentTarget.open) return;
+  const panel = event.currentTarget, scroll = el('sectionContent');
+  const panelBox = panel.getBoundingClientRect(), viewport = scroll.getBoundingClientRect();
+  if (panelBox.top < viewport.top || panelBox.bottom > viewport.bottom) {
+    scroll.scrollTop += panelBox.top - viewport.top;
+  }
+});
 el('settings').addEventListener('change', () => {
   if (!schema) return;
   const profile = Object.fromEntries(profileIds.map(id=>[id,el(id).valueAsNumber]));

@@ -22,6 +22,7 @@
   - [出力（Action）](#出力action)
   - [ネットワーク構造（Network Architecture）](#ネットワーク構造network-architecture)
 - [学習(learning)](#学習learning)
+  - [学習パイプライン](#学習パイプライン)
   - [学習アルゴリズム](#学習アルゴリズム)
   - [学習環境](#学習環境)
   - [初期状態](#初期状態)
@@ -29,7 +30,7 @@
   - [エピソード終了条件](#エピソード終了条件)
   - [ドメインランダム化](#ドメインランダム化)
   - [ハイパーパラメータ](#ハイパーパラメータ)
-- [評価(evaluation)](#評価evaluation)
+  - [評価(evaluation)](#評価evaluation)
 - [シミュレーション(sim)](#シミュレーションsim)
 - [推論](#推論)
   - [推論周波数](#推論周波数)
@@ -245,6 +246,52 @@ Gazeboから取得した機体状態の真値に推定誤差を加えること�
 
 
 ## 学習(learning)
+### 学習パイプライン
+
+MonoRaceの飛行制御ネットワーク（G&CNet）は、機体とゲートの情報を表す24次元の観測（observation）から、4つのモーター指令をまとめた行動（action）を決める。以下は論文の学習方法を、Stable-Baselines3（SB3）2.7.1の処理名で示した図である。[MonoRace論文の表1・図2・「Policy and Training」](reference/2601.15222v1.pdf)
+
+```mermaid
+flowchart TD
+    subgraph setup["学習前の準備"]
+        model["実機データから機体モデルの基準値を求める"]
+        env["機体モデルとコースで学習環境を作る"]
+        ranges["機体パラメータのランダム化範囲を設定する"]
+        reward["報酬関数の係数を設定する"]
+        ppo["学習環境とハイパーパラメータを指定してPPOを初期化する"]
+        model --> env --> ranges --> reward --> ppo
+    end
+
+    learn["PPO.learn() で学習を開始する"]
+    reset["env.reset() で機体パラメータと初期状態を抽選し、初期観測を返す"]
+
+    subgraph rollout["collect_rollouts() でロールアウトを収集する"]
+        buffer["RolloutBuffer.reset() で収集を始める"]
+        act["policy が観測から行動 actions・価値 values・対数確率 log_probs を求める"]
+        step["env.step() で行動を適用し、環境を1ステップ進める"]
+        record["RolloutBuffer.add() でこのステップのデータを保存する"]
+        ready{"各環境で n_steps 回の環境ステップを収集したか"}
+        advantage["ロールアウトから returns と advantages を計算する"]
+        buffer --> act --> step --> record --> ready
+        ready -->|いいえ| act
+        ready -->|はい| advantage
+    end
+
+    update["PPO.train() でネットワークの学習パラメータを更新する"]
+    finished{"累計 num_timesteps が目標 total_timesteps に達したか"}
+    evaluate["学習済みG&CNetのラップタイムと完走率を比較する"]
+    deploy["最速ラップのG&CNetを追加学習せずに対人レースで使う"]
+
+    ppo --> learn --> reset --> buffer
+    advantage --> update --> finished
+    finished -->|いいえ| buffer
+    finished -->|はい| evaluate --> deploy
+```
+
+- **時間刻み**（simulation time step）は機体の運動計算で進める時間であり、MonoRaceでは Δt = 0.01秒である。SB3では環境の呼び出し回数を環境ステップ（environment step）として数える。[MonoRace論文 p. 29](reference/2601.15222v1.pdf#page=29)
+- **環境の1ステップ**では、ゲートへの接近・通過と各種ペナルティから報酬（reward）を計算する。ゲートへの衝突、水平位置の範囲外、角速度の上限超過でエピソードが終了する。SB3のベクトル化環境（VecEnv）は終了した環境を自動でリセットし、次のエピソードの初期観測を返す。MonoRaceの開始条件は、第1ゲート付近の地上と、飛行空間内から一様に選ぶ方式の2種類である。
+- **ロールアウト**は、現在のネットワークで集めた一連のデータを指す。各ステップで観測・行動・報酬・エピソード開始フラグ・価値の推定値・行動の対数確率を保存する。VecEnvの終了フラグ（`dones`）は、次の観測に対応する開始フラグ（`episode_starts`）になる。[SB3 2.7.1の収集処理](https://github.com/DLR-RM/stable-baselines3/blob/v2.7.1/stable_baselines3/common/on_policy_algorithm.py)
+- **PPOの更新**では、各環境から `n_steps` ずつ集めたデータを `batch_size` 件ずつのミニバッチに分ける。アドバンテージ（行動が期待よりどれだけ良かったかの推定値）を方策の学習に、リターンを価値関数の学習目標に使う。[SB3 2.7.1のPPO仕様](https://stable-baselines3.readthedocs.io/en/v2.7.1/modules/ppo.html)
+
 ### 学習アルゴリズム
 PPO（Proximal Policy Optimization）による深層強化学習を採用する。
 
@@ -424,8 +471,7 @@ ActorおよびCriticのネットワーク構成を以下のとおりとする。
 上記のハイパーパラメータは暫定値とし、
 学習結果および飛行性能に基づいて調整する。
 
-
-## 評価(evaluation)
+### 評価(evaluation)
 - ai制御モデルのみを評価、可視化を行う。
 
 

@@ -5,24 +5,27 @@ ARGS ?=
 .PHONY: start setup build train evaluate test
 
 start: setup
-	./sim_env/scripts/build.sh --ensure
-	$(VENV) -m learning.portal
+	$(VENV) -m uvicorn web.app:app --host 127.0.0.1 --port 8766
 
 setup: .venv/.installed
 
-.venv/.installed: learning/requirements.txt
+.venv/.installed: learning/requirements.txt web/requirements.txt
 	$(PYTHON) -m venv .venv
-	$(VENV) -m pip install -r learning/requirements.txt
+	$(VENV) -m pip install -r learning/requirements.txt -r web/requirements.txt
 	touch $@
 
 build:
 	./sim_env/scripts/build.sh
 
 train: setup
-	$(VENV) -m learning.train train $(ARGS)
+	$(VENV) -m learning train $(ARGS)
 
 evaluate: setup
-	$(VENV) -m evaluation.evaluate $(ARGS)
+	$(VENV) -m learning evaluate $(ARGS)
 
-test: setup
-	$(VENV) -m unittest learning.test_racing
+.venv/.pytest-installed: .venv/.installed tests/requirements.txt
+	$(VENV) -m pip install -r tests/requirements.txt
+	touch $@
+
+test: .venv/.pytest-installed
+	$(VENV) -m pytest tests

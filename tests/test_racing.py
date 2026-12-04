@@ -212,7 +212,7 @@ class Replay:
 
 class RaceTests(unittest.TestCase):
     def test_evaluation_records_the_input_and_outgoing_action(self):
-        from evaluation.evaluate import fly, save_json
+        from learning.evaluate import fly, save_json
         from sim_env.race import RaceEnv
 
         env = RaceEnv(load_course(), Replay(), max_steps=2)
@@ -248,8 +248,28 @@ class RaceTests(unittest.TestCase):
         self.assertFalse(np.allclose(b["estimate"], b["truth"]))
         self.assertLess(mock["frames"][-1]["measured"], mock["frames"][-1]["t"])
 
+    def test_cli_and_web_share_training_entry_point(self):
+        from learning.__main__ import main
+        from learning.train import run_training
+        from web.jobs import Jobs
+
+        from learning.config import TrainingConfig, save_config
+
+        with TemporaryDirectory() as directory:
+            jobs = Jobs(Path(directory) / "runs")
+            path = jobs.profile_path("test.json")
+            config = TrainingConfig(steps=128, rollout_steps=128, replays=jobs.output / "replays")
+            save_config(path, config)
+            function, selected, options = jobs.job_config(dict(mode="train", config=path.name))
+            self.assertIs(function, run_training)
+            self.assertEqual(selected.steps, 128)
+            self.assertEqual(options, {})
+            with patch("learning.__main__.run_training") as train:
+                main(["train", "--config", str(path)])
+            train.assert_called_once_with(path, on_progress=None)
+
     def test_portal_evaluates_selected_actor_and_seed_range(self):
-        from learning.portal import Jobs
+        from web.jobs import Jobs
 
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -261,16 +281,15 @@ class RaceTests(unittest.TestCase):
                            source="truth", seed=13, count=4)
             with self.assertRaises(ValueError):
                 jobs.start(dict(request, model="../actor.pt"))
-            with patch("learning.portal.subprocess.Popen") as launch, patch("learning.portal.Thread"):
-                jobs.start(request)
-            args = launch.call_args.args[0]
-            for option, value in [("--actor", model), ("--replays", root / "replays"),
-                                  ("--episodes", "4"), ("--seed", "13"), ("--source", "truth")]:
-                self.assertEqual(args[args.index(option) + 1], value)
+            from learning.evaluate import evaluate
+            function, config, options = jobs.job_config(request)
+            self.assertIs(function, evaluate)
+            self.assertEqual((config.episodes, config.seed, config.replays), (4, 13, root / "replays"))
+            self.assertEqual(options, dict(actor_path=model, source="truth"))
 
     def test_report_compares_only_matching_conditions_and_another_actor(self):
-        from evaluation.evaluate import summarize
-        from learning.portal import Jobs
+        from learning.evaluate import summarize
+        from web.jobs import Jobs
 
         results = [
             dict(gates_passed=0, reason="collision", reward=-5),
@@ -411,7 +430,3 @@ class RaceTests(unittest.TestCase):
                 )
         finally:
             normalized.close()
-
-
-if __name__ == "__main__":
-    unittest.main()

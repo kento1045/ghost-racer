@@ -3,7 +3,7 @@ from pathlib import Path
 
 import plotly
 from fastapi import Body, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -45,6 +45,11 @@ async def check_local_post(request: Request, call_next):
 @app.get("/")
 def index():
     return FileResponse(STATIC / "index.html")
+
+
+@app.get("/favicon.ico", status_code=204, include_in_schema=False)
+def favicon():
+    return Response(status_code=204)
 
 
 @app.get("/plotly.min.js")

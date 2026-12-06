@@ -10,7 +10,7 @@ import signal
 from threading import Lock, Thread
 from tempfile import TemporaryDirectory
 
-from learning.config import RunConfig, TrainingConfig, Parameters, load_config, parameters_dict, parse_parameters, save_config
+from learning.config import RunConfig, TrainingConfig, Parameters, evaluation_config, load_config, parameters_dict, parse_config, parse_parameters, save_config
 from learning.train import model_directory, run_training
 from learning.evaluate import evaluate
 from sim_env.client import ROOT
@@ -36,8 +36,10 @@ def report_label(path):
 def comparable_conditions(record):
     conditions = record["conditions"].copy()
     conditions.setdefault("laps", 1)
-    defaults = parameters_dict(Parameters())
-    for group in ("airframe", "betaflight"):
+    parameters = Parameters()
+    defaults = parameters_dict(parameters)
+    defaults["airframe"] = parameters.airframe.simulator_parameters()
+    for group in ("airframe", "betaflight", "reward"):
         conditions.setdefault(group, defaults[group])
     if isinstance(conditions.get("mock"), dict):
         conditions["mock"] = {"noise_distribution": "normal", **conditions["mock"]}
@@ -144,16 +146,20 @@ class Jobs:
             raise ValueError("一覧からコースを選択してください")
         if config.output and config.output.resolve().parent != root / "models":
             raise ValueError("モデルの保存先は runs/models/ の直下に指定してください")
+        config = evaluation_config(config)
         if config.replays and not config.replays.resolve().is_relative_to(root / "replays"):
             raise ValueError("リプレイの保存先は runs/replays 以下に指定してください")
         if config.replays and "reports" in config.replays.resolve().relative_to(root / "replays").parts:
             raise ValueError("reports は集計結果の予約ディレクトリです")
 
     def saved_job(self, data):
-        path = self.profile_path(data["config"])
-        if not path.is_file():
-            raise ValueError("設定ファイルが見つかりません")
-        config = load_config(path)
+        if isinstance(data["config"], dict):
+            config = parse_config(data["config"])
+        else:
+            path = self.profile_path(data["config"])
+            if not path.is_file():
+                raise ValueError("設定ファイルが見つかりません")
+            config = load_config(path)
         self.check_profile(config)
         if data.get("mode") == "train":
             return run_training, config, {}
@@ -163,7 +169,8 @@ class Jobs:
         model = data.get("model")
         if not isinstance(model, str) or model not in models:
             raise ValueError("評価するモデルを選択してください")
-        return evaluate, config, dict(actor_path=models[model], source=config.source)
+        evaluated = evaluation_config(config)
+        return evaluate, evaluated, dict(actor_path=models[model], source=evaluated.source)
 
     def job_config(self, data):
         if "config" in data:
@@ -223,11 +230,12 @@ class Jobs:
             self.process = process
             self.error = ""
             self.mode, self.course = data["mode"], config.course.resolve().stem
-            self.episodes = config.episodes
+            evaluated = evaluation_config(config)
+            self.episodes = evaluated.episodes
             self.status = "running"
             self.step = self.gates_passed = 0
             self.episode = int(self.mode == "evaluate")
-            self.gates_goal = config.laps * len(self.layouts[self.course])
+            self.gates_goal = evaluated.laps * len(self.layouts[self.course])
             self.requested = config.steps if self.mode == "train" else config.episodes
             self.monitor = Thread(target=self._collect, args=(process, receiver), daemon=True)
             self.monitor.start()

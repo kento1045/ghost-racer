@@ -248,23 +248,16 @@ const updateReports = (() => {
     const iso = stamp.replace(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})$/, '$1-$2-$3T$4:$5:$6Z');
     return new Date(iso).toLocaleString('ja-JP');
   }
-  return (mode,state,profile) => {
+  return state => {
     snapshot = state;
     get('reports').hidden = !state.replays.length && !Object.keys(state.reports).length;
-    const model = state.models[get('model').value];
-    const course = profile.course.split('/').pop().replace(/\.json$/, ''), source = profile.source;
-    const seed = profile.seed, episodes = profile.episodes;
-    const key = JSON.stringify([mode, state.reports, model, course, source, seed, episodes, profile.laps]);
+    const key = JSON.stringify(state.reports);
     if (key !== reportsKey) {
       reportsKey = key;
       const batches = Object.entries(state.reports);
       const options = batches.map(([file, c]) => new Option(
         batchDate(file)+' · '+actorLabel(c.actor)+' · '+c.course+' · '+(c.source==='mock'?'モック':'真値')+' · '+(c.laps || 1)+'周 × '+c.episodes+'走', file));
       select.replaceChildren(...options, new Option('すべてのリプレイ（個別）',''));
-      const sameModel = batches.filter(([, c]) => c.actor === model);
-      const sameCourse = sameModel.filter(([, c]) => c.course === course && c.source === source);
-      const matching = sameCourse.find(([, c]) => c.seed === seed && c.episodes === episodes && (c.laps || 1) === profile.laps) || sameCourse[0] || sameModel[0];
-      if (mode === 'evaluate' && matching) select.value = matching[0];
       load();
     } else if (report || !select.value) showFlights();
   };

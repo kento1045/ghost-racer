@@ -12,7 +12,7 @@ from uuid import uuid4
 import torch
 
 from ghost_racer.model import Actor
-from learning.config import RunConfig
+from learning.config import EvaluationConfig, RunConfig, evaluation_config
 from sim_env.circuit import load_course
 from sim_env.client import ROOT
 from sim_env.race import RaceEnv
@@ -67,7 +67,10 @@ def report_evaluation_step(on_progress, env, episode, step):
     on_progress(step, episode, env.passed if step else 0)
 
 
-def evaluate(config: RunConfig, actor_path, source="mock", on_progress=None):
+def evaluate(config: RunConfig, actor_path, source=None, on_progress=None):
+    config = evaluation_config(config)
+    if source is None:
+        source = config.source if isinstance(config, EvaluationConfig) else "mock"
     settings = config.settings
     torch.set_num_threads(1)
     actor_bytes = actor_path.read_bytes()
@@ -81,17 +84,21 @@ def evaluate(config: RunConfig, actor_path, source="mock", on_progress=None):
     batch = f"{stamp}_{uuid4().hex[:8]}"
     course = config.course.resolve().stem
     env = RaceEnv(
-        load_course(config.course), airframe=asdict(settings.airframe), betaflight=asdict(settings.betaflight),
+        load_course(config.course), airframe=settings.airframe.simulator_parameters(), betaflight=asdict(settings.betaflight),
         laps=config.laps, max_seconds=config.seconds, max_steps=config.max_steps, mock_config=cfg,
+        lambda_perc=settings.reward.lambda_perc,
     )
     conditions = dict(
         airframe=env.airframe, betaflight=env.betaflight, course=course, layout=env.course,
         laps=config.laps, source=source, seed=config.seed, episodes=config.episodes,
         seconds=config.seconds, max_steps=config.max_steps,
+        reward=asdict(settings.reward),
         mock=asdict(cfg) if source == "mock" else None,
     )
     if conditions["mock"] is not None:
         conditions["mock"]["camera_forward_body"] = list(env.mock_config.camera_forward_body)
+    if settings.reward.lambda_perc:
+        conditions["camera_position_body"] = list(cfg.camera_position_body)
     records = []
     try:
         for i in range(config.episodes):

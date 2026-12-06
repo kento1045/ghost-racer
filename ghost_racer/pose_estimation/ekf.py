@@ -436,6 +436,12 @@ class EKFEstimator:
         )
 
 
+def camera_pose(position, orientation, camera_offset, camera_forward):
+    """Return the camera origin and optical axis in the world frame."""
+    rotation = _rot(orientation)
+    return position + rotation @ camera_offset, rotation @ camera_forward
+
+
 class MockEKFEstimator:
     """Cheap correlated output-error model, not an actual Kalman filter."""
 
@@ -520,9 +526,7 @@ class MockEKFEstimator:
     def _visible(self, pos, q):
         if not self.gates:
             return True  # geometry-free mode: constant detection probability
-        r = _rot(q)
-        origin = pos + r @ self.cam_pos
-        axis = r @ self.cam_forward
+        origin, axis = camera_pose(pos, q, self.cam_pos, self.cam_forward)
         for gp, normal in self.gates:
             d = gp - origin
             distance = np.linalg.norm(d)

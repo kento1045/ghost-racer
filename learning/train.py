@@ -24,8 +24,22 @@ from sim_env.circuit import load_course
 from sim_env.client import ROOT
 
 
-def existing_env(env):
-    return env
+def make_race_env(course, config):
+    env = GateEnv(
+        course, truth_steps=config.truth_steps, airframe=config.settings.airframe.simulator_parameters(),
+        betaflight=asdict(config.settings.betaflight), laps=config.laps, max_seconds=config.seconds,
+        max_steps=config.max_steps, mock_config=config.settings.mock,
+        lambda_perc=config.settings.reward.lambda_perc,
+    )
+    limits = np.ones(4, dtype=np.float32)
+    monitored = Monitor(env)
+    return gym.wrappers.RescaleAction(monitored, -limits, limits)
+
+
+def make_training_env(course, config):
+    factory = partial(make_race_env, course, config)
+    vector_env = DummyVecEnv([factory])
+    return VecNormalize(vector_env, norm_reward=False)
 
 
 def report_training_step(on_progress, context, _globals):
@@ -33,12 +47,8 @@ def report_training_step(on_progress, context, _globals):
     return True
 
 
-def train(env, config, output, on_progress):
-    # PPO samples symmetric sticks. Both the wrapper and the export map the
-    # fourth stick to a physical throttle of [0, 1].
-    limits = np.ones(4, dtype=np.float32)
-    wrapped = gym.wrappers.RescaleAction(Monitor(env), -limits, limits)
-    normalized = VecNormalize(DummyVecEnv([partial(existing_env, wrapped)]), norm_reward=False)
+def train(course, config, output, on_progress):
+    normalized = make_training_env(course, config)
     try:
         ppo = asdict(config.settings.ppo)
         log_std = ppo.pop("log_std_init")
@@ -60,25 +70,38 @@ def train(env, config, output, on_progress):
         initialize_approach(model.policy, normalized, config.seed)
 
         callback = partial(report_training_step, on_progress) if on_progress else None
-        model.learn(config.steps, callback=callback)
-        output.mkdir(parents=True, exist_ok=True)
-        manifest = dict(course=str(config.course), seed=config.seed, steps=model.num_timesteps,
-                        truth_steps=config.truth_steps, rollout_steps=config.rollout_steps, batch_size=config.batch_size,
-                        laps=env.laps, seconds=env.max_seconds, max_steps=env.max_steps, settings=parameters_dict(config.settings))
-        (output / "training.json").write_text(json.dumps(manifest, indent=2))
-        model.save(output / "ppo.zip")
-        normalized.save(output / "normalize.pkl")
-        actor = Actor.from_ppo(model.policy, normalized)
-        with NamedTemporaryFile(dir=output, delete=False) as temporary:
-            path = Path(temporary.name)
-            try:
-                torch.save(actor.state_dict(), temporary)
-                temporary.flush()
-                path.replace(output / "actor.pt")
-            finally:
-                path.unlink(missing_ok=True)
+        model.learn(total_timesteps=config.steps, callback=callback)
+        save_training(model, normalized, config, output)
     finally:
         normalized.close()
+
+
+def save_training(model, normalized, config, output):
+    output.mkdir(parents=True, exist_ok=True)
+    manifest = dict(
+        course=str(config.course),
+        seed=config.seed,
+        steps=model.num_timesteps,
+        truth_steps=config.truth_steps,
+        rollout_steps=config.rollout_steps,
+        batch_size=config.batch_size,
+        laps=config.laps,
+        seconds=config.seconds,
+        max_steps=config.max_steps,
+        settings=parameters_dict(config.settings),
+    )
+    (output / "training.json").write_text(json.dumps(manifest, indent=2))
+    model.save(output / "ppo.zip")
+    normalized.save(output / "normalize.pkl")
+    actor = Actor.from_ppo(model.policy, normalized)
+    with NamedTemporaryFile(dir=output, delete=False) as temporary:
+        path = Path(temporary.name)
+        try:
+            torch.save(actor.state_dict(), temporary)
+            temporary.flush()
+            path.replace(output / "actor.pt")
+        finally:
+            path.unlink(missing_ok=True)
 
 
 def model_directory(parent):
@@ -97,16 +120,8 @@ def train_and_evaluate(config, on_progress=None):
     course = load_course(config.course)
     subprocess.run([ROOT / "sim_env/scripts/build.sh", "--ensure"], check=True)
     torch.set_num_threads(1)
-    env = GateEnv(
-        course, truth_steps=config.truth_steps, airframe=asdict(config.settings.airframe),
-        betaflight=asdict(config.settings.betaflight), laps=config.laps, max_seconds=config.seconds,
-        max_steps=config.max_steps, mock_config=config.settings.mock,
-    )
-    try:
-        train(env, config, output, on_progress)
-    finally:
-        env.close()
+    train(course, config, output, on_progress)
     save_config(output / "config.json", config)
-    report = evaluate(config, output / "actor.pt", source=config.source, on_progress=on_progress)
+    report = evaluate(config, output / "actor.pt", on_progress=on_progress)
     save_json(output / "evaluation.json", report)
     return output, report

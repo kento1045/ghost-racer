@@ -6,7 +6,7 @@ import gymnasium as gym
 import numpy as np
 
 from ghost_racer.model import ACTION_HIGH, ACTION_LOW, OBSERVATION_SIZE, observation
-from ghost_racer.pose_estimation.ekf import EKF, EKFState, Gate, MockEKFConfig
+from ghost_racer.pose_estimation.ekf import EKF, EKFState, Gate, MockEKFConfig, camera_pose
 from sim_env.circuit import RADIUS, bounds, crossing, launch, touches_gate
 from sim_env.client import Simulator
 
@@ -35,6 +35,36 @@ def estimator_gate(gate):
     return Gate(ned(gate["center"]), [np.cos(half_yaw), 0.0, 0.0, np.sin(half_yaw)])
 
 
+def perception_penalty(sample, gate, camera, weight):
+    if weight == 0:
+        return 0.0
+    state = state_from_truth(sample)
+    origin, axis = camera_pose(state.position, state.orientation,
+                               camera.camera_position_body, camera.camera_forward_body)
+    direction = gate.position - origin
+    distance = np.linalg.norm(direction)
+    if distance < 1e-9:
+        return 0.0
+    cosine = np.clip(axis @ direction / distance, -1.0, 1.0)
+    angle = np.arccos(cosine)
+    # Include the exact 60-degree boundary despite rotation roundoff.
+    if angle <= np.pi / 3 + 1e-12:
+        return 0.0
+    return weight * angle
+
+
+def compute_reward(distance_gain, dt, rates, action_change, offset, reason, perception):
+    reward = distance_gain - dt * (0.1 + 0.02 * rates**2)
+    reward -= 0.03 * np.sum(action_change**2)
+    if offset is not None:
+        reward += 5.0 - offset
+    if reason == "finished":
+        reward += 15.0
+    elif reason in ("lost_control", "out_of_bounds", "collision"):
+        reward -= 5.0
+    return float(reward - perception)
+
+
 class RaceEnv(gym.Env):
     def __init__(
         self,
@@ -46,9 +76,13 @@ class RaceEnv(gym.Env):
         laps=1,
         airframe=None,
         betaflight=None,
-        mock_config=None
+        lambda_perc=0.0,
+        mock_config=None,
     ):
         super().__init__()
+        if not np.isfinite(lambda_perc) or lambda_perc < 0:
+            raise ValueError("lambda_perc must be finite and non-negative")
+        self.lambda_perc = lambda_perc
         self.course = course
         self.sim = simulator if simulator is not None else Simulator()
         self.gates = [estimator_gate(g) for g in course["gates"]]
@@ -118,6 +152,27 @@ class RaceEnv(gym.Env):
         self.active = True
         return self._observe(), {"target": self.target}
 
+    def _flight_result(self, positions, rates, prev, pos, gate):
+        if not self.sample["armed"]:
+            return "lost_control", "disarmed", None
+        if rates > 25.0:
+            return "lost_control", "angular_rate", None
+        if (positions < self.low).any() or (positions > self.high).any():
+            return "out_of_bounds", None, None
+        if (positions[:, 2] - self.low[2] <= RADIUS).any():
+            return "collision", "floor", None
+        if (self.high[2] - positions[:, 2] <= RADIUS).any():
+            return "collision", "ceiling", None
+        if (positions - self.low <= RADIUS).any() or (self.high - positions <= RADIUS).any():
+            return "collision", "wall", None
+        gates = self.course["gates"]
+        if any(touches_gate(positions, g) for g in gates):
+            return "collision", "gate_frame", None
+        offset = crossing(prev, pos, gate)
+        if offset is not None and self.passed + 1 == self.laps * len(gates):
+            return "finished", None, offset
+        return "flying", None, offset
+
     def step(self, action):
         if not self.active:
             raise gym.error.ResetNeeded("Call reset before the next step")
@@ -139,43 +194,17 @@ class RaceEnv(gym.Env):
         gates = self.course["gates"]
         gate = gates[self.target]
         distance_gain = np.linalg.norm(prev - gate["center"]) - np.linalg.norm(pos - gate["center"])
-        reward = (
-            distance_gain
-            - dt * (0.1 + 0.02 * rates**2)
-            - 0.03 * np.sum((action - self.action) ** 2)
-        )
+        reason, detail, offset = self._flight_result(positions, rates, prev, pos, gate)
+        perception = perception_penalty(self.sample, self.gates[self.target], self.mock_config, self.lambda_perc)
+        reward = compute_reward(distance_gain, dt, rates, action - self.action, offset, reason, perception)
+
+        if offset is not None:
+            self.passed += 1
+            self.target = (self.target + 1) % len(gates)
         self.action = action.copy()
         self.steps += 1
         elapsed = self.sample["timestamp"] - self.start
-        reason = "flying"
-        detail = None
-        if not self.sample["armed"] or rates > 25.0:
-            detail = "disarmed" if not self.sample["armed"] else "angular_rate"
-            reason = "lost_control"
-        elif (positions < self.low).any() or (positions > self.high).any():
-            reason = "out_of_bounds"
-        elif (positions - self.low <= RADIUS).any() or (self.high - positions <= RADIUS).any():
-            reason = "collision"
-            if (positions[:, 2] - self.low[2] <= RADIUS).any():
-                detail = "floor"
-            elif (self.high[2] - positions[:, 2] <= RADIUS).any():
-                detail = "ceiling"
-            else:
-                detail = "wall"
-        elif any(touches_gate(positions, g) for g in gates):
-            reason, detail = "collision", "gate_frame"
-        else:
-            offset = crossing(prev, pos, gate)
-            if offset is not None:
-                reward += 5.0 - offset
-                self.passed += 1
-                self.target = (self.target + 1) % len(gates)
-                if self.passed == self.laps * len(gates):
-                    reason = "finished"
-                    reward += 15.0
         terminated = reason != "flying"
-        if terminated and reason != "finished":
-            reward -= 5.0
         truncated = not terminated and (elapsed >= self.max_seconds or self.steps >= self.max_steps)
         if truncated:
             reason = "time_limit" if elapsed >= self.max_seconds else "step_limit"

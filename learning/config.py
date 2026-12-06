@@ -1,5 +1,9 @@
-"""Training parameters, validation and the JSON format shared by the CLI and web UI."""
-from dataclasses import asdict, dataclass, field, fields
+"""Shared course/settings plus independent training/evaluation JSON sections.
+
+Legacy flat profiles remain readable; saving writes the grouped format.
+Omitted time/step limits are derived from each phase's own lap count.
+"""
+from dataclasses import asdict, dataclass, field, fields, replace
 import json
 from math import isfinite
 from pathlib import Path
@@ -29,9 +33,14 @@ class AirframeConfig:
     ixx: float = number('機体慣性 Ixx (kg·m²)', 8.2e-06, 1e-08, 0.001)
     iyy: float = number('機体慣性 Iyy (kg·m²)', 8.6e-06, 1e-08, 0.001)
     izz: float = number('機体慣性 Izz (kg·m²)', 1.44e-05, 1e-08, 0.001)
-    thrust_coefficient: float = number('ローター推力係数 (N/(rad/s)²)', 3e-07, 1e-09, 1e-05)
+    thrust_coefficient_nn: float = number("ローター推力係数 (nN/(rad/s)²)", 300, 1, 10000)
     torque_arm: float = number('反トルクの腕長 (m)', 0.003, 0, 0.05)
     drag_coefficient: float = number('二乗抗力係数 (kg/m)', 0.0015, 0, 0.1)
+
+    def simulator_parameters(self):
+        values = asdict(self)
+        values["thrust_coefficient"] = values.pop("thrust_coefficient_nn") / 1_000_000_000
+        return values
 
     def __post_init__(self):
         small, middle, large = sorted((self.ixx, self.iyy, self.izz))
@@ -61,6 +70,11 @@ class BetaflightConfig:
         for axis in ("roll", "pitch", "yaw"):
             if getattr(self, axis + "_rc_rate") > getattr(self, axis + "_srate"):
                 raise ValueError(f"{axis} の最大レートは中心感度以上にしてください")
+
+
+@dataclass
+class RewardConfig:
+    lambda_perc: float = number("ゲート視認性の減点係数", 0.0, 0)
 
 
 @dataclass
@@ -113,7 +127,7 @@ for key, spec in MOCK_FIELDS.items():
     spec["default"] = getattr(MockEKFConfig(), key)
 
 SCHEMA = dict(airframe=numeric_schema(AirframeConfig), betaflight=numeric_schema(BetaflightConfig),
-              mock=MOCK_FIELDS, ppo=numeric_schema(PPOConfig))
+              reward=numeric_schema(RewardConfig), mock=MOCK_FIELDS, ppo=numeric_schema(PPOConfig))
 
 
 @dataclass
@@ -122,6 +136,7 @@ class Parameters:
     betaflight: BetaflightConfig = field(default_factory=BetaflightConfig)
     mock: MockEKFConfig = field(default_factory=MockEKFConfig)
     ppo: PPOConfig = field(default_factory=PPOConfig)
+    reward: RewardConfig = field(default_factory=RewardConfig)
 
 
 def check_keys(data, allowed):
@@ -159,12 +174,25 @@ def parse_parameters(raw):
     groups = {}
     for group, definitions in SCHEMA.items():
         values = raw.get(group, {})
+        if group == "airframe" and isinstance(values, dict) and "thrust_coefficient" in values:
+            values = values.copy()
+            if "thrust_coefficient_nn" in values:
+                raise ValueError("ローター推力係数は一方の単位だけで指定してください")
+            old = values.pop("thrust_coefficient")
+            check_value("thrust_coefficient", old, {"min": 1e-9, "max": 1e-5, "step": "any"})
+            scaled = old * 1_000_000_000
+            values["thrust_coefficient_nn"] = int(scaled) if scaled.is_integer() else scaled
         check_keys(values, definitions)
         groups[group] = {}
         for key, value in values.items():
             groups[group][key] = check_value(key, value, definitions[key])
-    return Parameters(AirframeConfig(**groups["airframe"]), BetaflightConfig(**groups["betaflight"]),
-                      MockEKFConfig(**groups["mock"]), PPOConfig(**groups["ppo"]))
+    return Parameters(
+        airframe=AirframeConfig(**groups["airframe"]),
+        betaflight=BetaflightConfig(**groups["betaflight"]),
+        mock=MockEKFConfig(**groups["mock"]),
+        ppo=PPOConfig(**groups["ppo"]),
+        reward=RewardConfig(**groups["reward"]),
+    )
 
 
 def parameters_dict(parameters):
@@ -204,31 +232,71 @@ class RunConfig:
 
 
 @dataclass
-class TrainingConfig(RunConfig):
-    steps: int = number("学習ステップ数", 8192, 1, step=1)
-    truth_steps: int = number("真値で学習するステップ数", 2048, 0, step=1)
-    rollout_steps: int = number("ロールアウト長", 2048, 2, step=1)
-    batch_size: int = number("バッチサイズ", 64, 2, step=1)
-    output: Path | None = option("モデル保存先（runs/models/ 直下、空欄で自動）", None)
+class EvaluationConfig(RunConfig):
     source: str = field(default="mock", metadata={
         "label": "評価入力", "choices": {"mock": "EKF モック", "truth": "真値"},
     })
 
     def __post_init__(self):
         super().__post_init__()
-        if self.batch_size > self.rollout_steps:
-            raise ValueError("バッチサイズはロールアウト長以下にしてください")
         if self.replays is None:
             self.replays = ROOT / "runs/replays"
         if self.source not in ("mock", "truth"):
             raise ValueError("評価入力には mock または truth を指定してください")
 
 
+@dataclass
+class TrainingConfig(EvaluationConfig):
+    steps: int = number("学習ステップ数", 8192, 1, step=1)
+    truth_steps: int = number("真値で学習するステップ数", 2048, 0, step=1)
+    rollout_steps: int = number("ロールアウト長", 2048, 2, step=1)
+    batch_size: int = number("バッチサイズ", 64, 2, step=1)
+    output: Path | None = option("モデル保存先（runs/models/ 直下、空欄で自動）", None)
+    evaluation: EvaluationConfig | None = None
+
+    def __post_init__(self):
+        super().__post_init__()
+        if self.batch_size > self.rollout_steps:
+            raise ValueError("バッチサイズはロールアウト長以下にしてください")
+
+
+TRAINING_FIELDS = ("seed", "laps", "seconds", "max_steps", "steps", "truth_steps",
+                   "rollout_steps", "batch_size", "output")
+EVALUATION_FIELDS = ("seed", "laps", "episodes", "seconds", "max_steps", "source", "replays")
+
+
+def evaluation_config(config):
+    if not isinstance(config, TrainingConfig):
+        return config
+    if config.evaluation is not None:
+        return replace(config.evaluation, course=config.course, settings=config.settings)
+    # Flat profiles and CLI callers historically share the two phases' limits.
+    return EvaluationConfig(course=config.course, settings=config.settings,
+                            **{key: getattr(config, key) for key in EVALUATION_FIELDS})
+
+
 def run_schema():
-    return {item.name: dict(item.metadata) for item in fields(TrainingConfig) if item.metadata}
+    specs = {item.name: dict(item.metadata) for item in fields(TrainingConfig) if item.metadata}
+    return dict(common={"course": specs["course"]},
+                training={key: specs[key] for key in TRAINING_FIELDS},
+                evaluation={key: specs[key] for key in EVALUATION_FIELDS})
 
 
 def parse_config(data, config_type=TrainingConfig):
+    check_keys(data, [item.name for item in fields(config_type)] + ["training", "evaluation"])
+    if "training" in data or "evaluation" in data:
+        check_keys(data, ("course", "settings", "training", "evaluation"))
+        training = data.get("training", {})
+        evaluation = data.get("evaluation", {})
+        check_keys(training, TRAINING_FIELDS)
+        check_keys(evaluation, EVALUATION_FIELDS)
+        common = {key: data[key] for key in ("course", "settings") if key in data}
+        evaluated = parse_config({**common, **evaluation}, EvaluationConfig)
+        if config_type is RunConfig or config_type is EvaluationConfig:
+            return evaluated
+        config = parse_config({**common, **training}, config_type)
+        config.evaluation = evaluated
+        return config
     check_keys(data, [item.name for item in fields(config_type)])
     values = data.copy()
     values["settings"] = parse_parameters(values.get("settings", {}))
@@ -242,13 +310,24 @@ def parse_config(data, config_type=TrainingConfig):
     return config_type(**values)
 
 
-def config_dict(config):
+def flat_config_dict(config):
     result = asdict(config)
+    result.pop("evaluation", None)
     result["settings"] = parameters_dict(config.settings)
     for key in ("course", "output", "replays"):
         path = result.get(key)
         if path is not None:
             result[key] = str(path.relative_to(ROOT) if path.is_relative_to(ROOT) else path)
+    return result
+
+
+def config_dict(config):
+    values = flat_config_dict(config)
+    result = {key: values[key] for key in ("course", "settings")}
+    if isinstance(config, TrainingConfig):
+        result["training"] = {key: values[key] for key in TRAINING_FIELDS}
+    evaluated = flat_config_dict(evaluation_config(config))
+    result["evaluation"] = {key: evaluated[key] for key in EVALUATION_FIELDS if key in evaluated}
     return result
 
 

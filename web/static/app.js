@@ -1,98 +1,148 @@
-const el = id => document.getElementById(id);
 const names = {train: '学習', evaluate: '評価'};
 const states = {running: '実行中', stopping: '停止中', stopped: '停止済み', completed: '完了', failed: '失敗'};
-let mode = 'train', state = null, busy = false;
+const el = id => document.getElementById(id);
+let state = null, busy = false;
 let profile = null;
+let profileRequest = 0;
+let loadingProfile = false;
+let profileError = '';
+let connectionError = '';
+let starting = false;
+let requestVersion = 0;
 const initialName = new URLSearchParams(location.search).get('config');
 
 async function selectProfile() {
   const name = el('profile').value;
+  const request = ++profileRequest;
+  loadingProfile = Boolean(name);
+  profileError = '';
   profile = null;
+  coursePicked = false;
   el('editProfile').href = '/settings?config=' + encodeURIComponent(name);
-  el('profileSummary').textContent = '';
   render();
   if (!name) return;
   try {
-    const response = await fetch('/api/configs/' + encodeURIComponent(name), {cache:'no-store'});
-    if (!response.ok) throw Error('設定を読み込めませんでした');
-    const config = await response.json();
-    if (name !== el('profile').value) return;
+    const config = await readConfig('/' + encodeURIComponent(name));
+    if (request !== profileRequest) return;
+    // Keep a course the user picked while this profile was loading.
+    if (!coursePicked) el('course').value = config.course;
     profile = config;
-    el('profileSummary').textContent = config.course + ' · 学習 ' + config.steps + ' ステップ · 評価 ' + config.episodes + ' 走';
-    refreshCourse();
   } catch (error) {
-    el('error').textContent = error.message;
+    if (request !== profileRequest) return;
+    profileError = name + '：' + error.message;
   }
+  loadingProfile = false;
   render();
 }
 el('profile').onchange = selectProfile;
 
-function render() {
-  const evaluating = mode === 'evaluate';
-  for (const id of Object.keys(names)) el(id).setAttribute('aria-pressed', String(id === mode));
-  el('modelField').hidden = !evaluating;
-  el('missingActor').hidden = !evaluating || !state || state.actor;
-  if (state && el('profile').dataset.key !== JSON.stringify(state.configs)) {
-    const selected = el('profile').value || initialName || 'hairpin.json';
-    el('profile').replaceChildren(...state.configs.map(name => new Option(name, name)));
-    if (state.configs.includes(selected)) el('profile').value = selected;
-    el('profile').dataset.key = JSON.stringify(state.configs);
-    selectProfile();
-  }
-  if (state && el('model').dataset.key !== JSON.stringify(state.models)) {
-    const selected = el('model').value;
-    el('model').replaceChildren(...Object.entries(state.models).map(([path, digest]) =>
-      new Option(modelName(path)+' · '+digest.slice(0,8), path)));
-    if (Object.hasOwn(state.models, selected)) el('model').value = selected;
-    el('model').dataset.key = JSON.stringify(state.models);
-  }
-  const running = state && ['running', 'stopping'].includes(state.status);
-  el('start').textContent = names[mode] + 'を開始';
-  el('start').disabled = !state || !profile || busy || running || (evaluating && !state.actor);
-  el('stop').disabled = busy || state?.status !== 'running';
-  let status = state ? '待機中' : 'サーバーに接続できません';
-  if (state?.mode) {
-    const phase = state.episode ? '評価' : names[state.mode];
-    const progress = state.episode
-      ? '第 '+state.episode+' / '+state.episodes+' 走 · '+state.step+' ステップ · '+state.passed+'/'+state.targetGates+' 基'
-      : state.step+' / '+state.requested+' ステップ';
-    status = phase+' · '+states[state.status]+' · '+progress;
-    if (state.error) status += ' · '+state.error;
-  }
-  el('status').textContent = status;
-  if (state && profile) updateReports(mode, state, profile);
+async function readConfig(suffix = '') {
+  const response = await fetch('/api/configs' + suffix, {cache: 'no-store'});
+  if (!response.ok) throw Error('設定を読み込めませんでした。');
+  return response.json();
 }
 
-for (const id of Object.keys(names)) el(id).onclick = () => {
-  mode = id;
+let coursePicked = false;
+let catalogReady = false;
+
+async function loadCatalog() {
+  try {
+    const catalog = await readConfig();
+    const profiles = el('profile');
+    const courses = el('course');
+    profiles.replaceChildren(...catalog.files.map(name => new Option(name, name)));
+    if (catalog.files.includes(initialName)) profiles.value = initialName;
+    courses.replaceChildren(...catalog.courses.map(path => new Option(path.split('/').pop(), path)));
+    courses.disabled = !courses.options.length;
+    catalogReady = true;
+    await selectProfile();
+  } catch (error) {
+    profileError = error.message;
+    render();
+    setTimeout(loadCatalog, 1000);
+  }
+}
+
+function render() {
+  const running = state && ['running', 'stopping'].includes(state.status);
+  let reason = '';
+  if (!state) reason = connectionError || 'サーバーの状態を確認しています…';
+  else if (running) reason = '現在のジョブが終了すると開始できます。';
+  else if (busy) reason = 'リクエストを送信しています…';
+  else if (!profile) reason = profileError || (!catalogReady || el('profile').options.length ? '設定を読み込んでいます…' : '保存済み設定がありません。');
+  else if (!el('course').value) reason = 'コースレイアウトを選択してください。';
+  el('startReason').textContent = reason;
+  el('start').disabled = Boolean(reason);
+  el('stop').disabled = busy || state?.status !== 'running';
+  renderProgress();
+}
+
+function renderProgress() {
+  const bar = el('jobProgress');
+  let status = state ? '待機中' : 'サーバーに接続できません';
+  bar.hidden = !starting && !state?.mode;
+  if (starting) {
+    bar.removeAttribute('value');
+    status = '学習の開始をリクエスト中…';
+  } else if (state?.mode) {
+    const phase = state.episode ? '評価' : names[state.mode];
+    status = phase + ' · ' + states[state.status];
+    if (state.episode) {
+      bar.max = state.episodes;
+      bar.value = state.status === 'completed' ? state.episodes : state.episode - 1;
+      status += ' · 第 ' + state.episode + ' / ' + state.episodes + ' 走';
+      status += ' · ' + state.step + ' ステップ · ゲート ' + state.passed + ' / ' + state.targetGates;
+    } else if (state.status === 'running' && state.step === 0) {
+      bar.removeAttribute('value');
+      status = '学習を準備中 · 最初の環境ステップを待っています';
+    } else {
+      bar.max = state.requested;
+      bar.value = Math.min(state.step, state.requested);
+      const percent = Math.floor(100 * bar.value / bar.max);
+      status += ' · ' + percent + '% · ' + state.step.toLocaleString() + ' / ';
+      status += state.requested.toLocaleString() + ' ステップ';
+    }
+    if (state.error) status += ' · ' + state.error;
+  }
+  if (el('status').textContent !== status) el('status').textContent = status;
+}
+
+el('course').onchange = () => {
+  coursePicked = true;
   render();
 };
 
-function refreshCourse() {
-  if (el('preview').open && profile && state) {
-    const course = profile.course.split('/').pop().replace(/\.json$/, '');
-    drawCourse(state.layouts[course]);
-  }
-}
-el('preview').ontoggle = refreshCourse;
-
 async function refresh() {
+  const version = requestVersion;
   if (!busy) {
     try {
       const response = await fetch('/api/status', {cache:'no-store'});
       if (!response.ok) throw Error();
       const snapshot = await response.json();
-      if (!busy) state = snapshot;
-    } catch { if (!busy) state = null; }
+      if (!busy && version === requestVersion) {
+        state = snapshot;
+        connectionError = '';
+        if (catalogReady && profileError && !loadingProfile && el('profile').value) selectProfile();
+      }
+    } catch (error) {
+      if (!busy && version === requestVersion) {
+        state = null;
+        connectionError = '接続を再試行しています。' + error.message;
+      }
+    }
     render();
   }
   setTimeout(refresh, 1000);
+  if (state && typeof updateReports === 'function') updateReports(state);
 }
 
 async function send(path, data) {
   busy = true;
+  requestVersion += 1;
+  starting = path === 'start';
   el('error').textContent = '';
   render();
+  if (starting) el('progressPanel').scrollIntoView({block: 'center'});
   try {
     const response = await fetch('/api/' + path, {
       method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data),
@@ -103,6 +153,7 @@ async function send(path, data) {
   } catch (error) {
     el('error').textContent = error.message;
   } finally {
+    starting = false;
     busy = false;
     render();
   }
@@ -112,8 +163,9 @@ el('stop').onclick = () => send('stop', {});
 el('settings').onsubmit = event => {
   event.preventDefault();
   if (el('start').disabled) return;
-  send('start', {mode, config: el('profile').value, model: el('model').value});
+  const config = {...profile, course: el('course').value};
+  send('start', {mode: 'train', config});
 };
 
-if (location.hash === '#evaluate') el('evaluate').click();
+loadCatalog();
 refresh();

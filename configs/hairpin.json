@@ -1,51 +1,45 @@
 {
   "course": "sim_env/layouts/hairpin.json",
-  "seed": 7,
-  "laps": 1,
-  "episodes": 1,
-  "seconds": 30,
-  "max_steps": 1500,
-  "replays": "runs/replays",
   "settings": {
     "airframe": {
-      "camera_tilt_deg": 0.0,
-      "mass_g": 26.0,
+      "camera_tilt_deg": 40,
+      "mass_g": 26,
       "ixx": 8.2e-06,
       "iyy": 8.6e-06,
       "izz": 1.44e-05,
-      "thrust_coefficient": 3e-07,
+      "thrust_coefficient_nn": 300,
       "torque_arm": 0.003,
       "drag_coefficient": 0.0015
     },
     "betaflight": {
-      "roll_rc_rate": 300,
-      "roll_srate": 300,
+      "roll_rc_rate": 500,
+      "roll_srate": 500,
       "roll_expo": 0,
       "p_roll": 4,
       "i_roll": 5,
-      "pitch_rc_rate": 300,
-      "pitch_srate": 300,
+      "pitch_rc_rate": 500,
+      "pitch_srate": 500,
       "pitch_expo": 0,
       "p_pitch": 4,
       "i_pitch": 5,
-      "yaw_rc_rate": 300,
-      "yaw_srate": 300,
+      "yaw_rc_rate": 400,
+      "yaw_srate": 400,
       "yaw_expo": 0,
       "p_yaw": 8,
       "i_yaw": 5
     },
     "mock": {
       "camera_position_body": [
-        0.0,
-        0.0,
-        0.0
+        0,
+        0,
+        0
       ],
-      "camera_fov_deg": 120.0,
-      "max_view_angle_deg": 75.0,
-      "max_gate_distance": 8.0,
+      "camera_fov_deg": 120,
+      "max_view_angle_deg": 75,
+      "max_gate_distance": 8,
       "detection_probability": 0.9,
-      "camera_hz": 60.0,
-      "imu_hz": 50.0,
+      "camera_hz": 60,
+      "imu_hz": 50,
       "output_delay": 0.02,
       "position_noise_std": 0.015,
       "velocity_noise_std": 0.04,
@@ -59,8 +53,8 @@
       "velocity_walk": 0.03,
       "attitude_walk": 0.005,
       "correction_gain": 0.65,
-      "max_visual_age": 2.0,
-      "max_position_std": 1.0,
+      "max_visual_age": 2,
+      "max_position_std": 1,
       "noise_distribution": "normal"
     },
     "ppo": {
@@ -69,16 +63,33 @@
       "gamma": 0.99,
       "gae_lambda": 0.95,
       "clip_range": 0.2,
-      "ent_coef": 0.0,
+      "ent_coef": 0,
       "vf_coef": 0.5,
       "max_grad_norm": 0.5,
       "log_std_init": -2.3
+    },
+    "reward": {
+      "lambda_perc": 0.02
     }
   },
-  "steps": 8192,
-  "truth_steps": 2048,
-  "rollout_steps": 2048,
-  "batch_size": 64,
-  "output": null,
-  "source": "mock"
+  "training": {
+    "seed": 7,
+    "laps": 1,
+    "seconds": 30,
+    "max_steps": 1500,
+    "steps": 4096,
+    "truth_steps": 2048,
+    "rollout_steps": 2048,
+    "batch_size": 64,
+    "output": null
+  },
+  "evaluation": {
+    "seed": 7,
+    "laps": 10,
+    "episodes": 10,
+    "seconds": 30,
+    "max_steps": 1500,
+    "source": "mock",
+    "replays": "runs/replays"
+  }
 }

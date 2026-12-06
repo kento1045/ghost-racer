@@ -22,6 +22,7 @@ from ghost_racer.pose_estimation.ekf import EKF, EKFConfig, EKFState, MockEKFCon
 from learning.env import GateEnv, estimator_gate, state_from_truth
 from sim_env.circuit import crossing, gate_axes, launch, load_course, touches_gate
 from sim_env.client import Simulator
+from sim_env.race import perception_penalty
 from sim_env.sitl import EpisodeNoise, MOTORS, channels
 
 
@@ -328,13 +329,45 @@ class RaceTests(unittest.TestCase):
                 action = np.array([0.1, 0.15, -0.2, 0.3], dtype=np.float32)
                 obs, reward, terminated, truncated, info = env.step(action)
                 np.testing.assert_array_equal(obs[-4:], action)
-                self.assertGreater(reward, 4.0)
+                expected = 5.0 - 0.02 * 0.1
+                if i == 0:
+                    change = action - np.array([0, 0, 0, 0.35])
+                    expected -= 0.03 * np.sum(change**2)
+                if i == len(course["gates"]) - 1:
+                    expected += 15.0
+                self.assertAlmostEqual(reward, expected)
                 self.assertEqual(info["gates_passed"], i + 1)
                 self.assertFalse(truncated)
                 self.assertEqual(terminated, i + 1 == len(course["gates"]))
             self.assertEqual(info["reason"], "finished")
             with self.assertRaises(gym.error.ResetNeeded):
                 env.step(action)
+
+    def test_visibility_threshold_with_offset_camera(self):
+        sample = dict(position=[0, 0, 1], orientation=[1, 0, 0, 0],
+                      velocity=[0, 0, 0], rates=[0, 0, 0], timestamp=0)
+        camera = MockEKFConfig(camera_position_body=(0.2, 0, 0))
+        for degrees in (59.9, 60.0, 60.1):
+            angle = np.deg2rad(degrees)
+            center = [0.2 + np.cos(angle), np.sin(angle), 1]
+            gate = estimator_gate(dict(center=center, yaw_deg=0))
+            penalty = perception_penalty(sample, gate, camera, 0.1)
+            expected = 0.1 * angle if degrees > 60 else 0.0
+            self.assertAlmostEqual(penalty, expected)
+
+    def test_visibility_on_crossing_scores_original_gate(self):
+        course = load_course()
+        sim = Replay()
+        env = GateEnv(course, sim, lambda_perc=0.2, airframe={"camera_tilt_deg": 40})
+        env.reset(seed=1)
+        env.target = 0
+        center = np.array(course["gates"][0]["center"])
+        env.sample["position"] = center - [0.1, 0, 0]
+        sim.sample["position"] = center + [0.1, 0, 0]
+        _, reward, _, _, info = env.step(env.action)
+        self.assertEqual(info["target"], 1)
+        # After crossing, the old gate is behind the upward-tilted camera.
+        self.assertAlmostEqual(reward, 5 - 0.02 * 0.1 - 0.2 * np.deg2rad(140))
 
     def test_rotated_gate_clearance_direction_and_contacts(self):
         gate = dict(center=[0.0, 0.0, 1.0], opening=[1.0, 0.8], yaw_deg=90.0)
@@ -365,8 +398,15 @@ class RaceTests(unittest.TestCase):
                 sim = Replay()
                 env = GateEnv(load_course(), sim, truth_steps=0, max_steps=1)
                 env.reset(seed=1)
+                center = env.course["gates"][env.target]["center"]
+                old_distance = np.linalg.norm(env.sample["position"] - np.array(center))
                 sim.sample[key] = value
-                _, _, terminated, truncated, info = env.step([0, 0, 0, 0.3])
+                new_distance = np.linalg.norm(sim.sample["position"] - np.array(center))
+                _, reward, terminated, truncated, info = env.step([0, 0, 0, 0.3])
+                expected = old_distance - new_distance - 0.02 * 0.1 - 0.03 * 0.05**2
+                if reason != "step_limit":
+                    expected -= 5
+                self.assertAlmostEqual(reward, expected)
                 self.assertEqual(info["reason"], reason)
                 self.assertEqual(truncated, reason == "step_limit")
                 self.assertNotEqual(terminated, truncated)

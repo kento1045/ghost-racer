@@ -32,3 +32,5 @@ table { border-collapse: collapse; font-size: .8rem; }
 th, td { padding: 4px; border-bottom: 1px solid #ddd; }
 th { font-weight: 400; text-align: left; }
 td { text-align: right; font-variant-numeric: tabular-nums; }
+
+#jobProgress { width: 100%; accent-color: #253440; }

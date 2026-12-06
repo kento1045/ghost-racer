@@ -36,7 +36,6 @@ def main(argv=None):
     training.add_argument("--truth-steps", type=int)
     training.add_argument("--rollout-steps", type=int)
     training.add_argument("--batch-size", type=int)
-    training.add_argument("--output", type=Path)
     evaluation = commands.add_parser("evaluate", parents=[common])
     evaluation.add_argument("--actor", type=Path, default=Path("runs/actor.pt"))
     evaluation.add_argument("--source", choices=("truth", "mock"), default="mock")

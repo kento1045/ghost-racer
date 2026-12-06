@@ -1,6 +1,11 @@
 {
   "course": "sim_env/layouts/hairpin.json",
   "settings": {
+    "delays_ms": {
+      "camera": 35,
+      "telemetry": 12,
+      "sticks": 4
+    },
     "airframe": {
       "camera_tilt_deg": 40,
       "mass_g": 26,
@@ -39,7 +44,7 @@
       "max_gate_distance": 8,
       "detection_probability": 0.9,
       "camera_hz": 60,
-      "imu_hz": 50,
+      "imu_hz": 45,
       "output_delay": 0.02,
       "position_noise_std": 0.015,
       "velocity_noise_std": 0.04,
@@ -60,8 +65,8 @@
     "ppo": {
       "learning_rate": 5e-05,
       "n_epochs": 10,
-      "gamma": 0.99,
-      "gae_lambda": 0.95,
+      "gamma": 0.9949874371,
+      "gae_lambda": 0.9746794345,
       "clip_range": 0.2,
       "ent_coef": 0,
       "vf_coef": 0.5,
@@ -74,21 +79,20 @@
   },
   "training": {
     "seed": 7,
-    "laps": 1,
+    "laps": 3,
     "seconds": 30,
-    "max_steps": 1500,
+    "max_steps": 3000,
     "steps": 4096,
     "truth_steps": 2048,
     "rollout_steps": 2048,
-    "batch_size": 64,
-    "output": null
+    "batch_size": 64
   },
   "evaluation": {
     "seed": 7,
-    "laps": 10,
-    "episodes": 10,
+    "laps": 3,
+    "episodes": 2,
     "seconds": 30,
-    "max_steps": 1500,
+    "max_steps": 3000,
     "source": "mock",
     "replays": "runs/replays"
   }

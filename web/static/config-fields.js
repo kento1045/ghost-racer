@@ -1,5 +1,5 @@
 const el = id => document.getElementById(id);
-const titles = {common:'共通', training:'学習', evaluation:'評価', airframe:'機体', betaflight:'Betaflight', mock:'EKFモック', reward:'報酬', ppo:'PPO'};
+const titles = {delays_ms:'シミュレーション共通遅延', common:'共通', training:'学習', evaluation:'評価', airframe:'機体', betaflight:'Betaflight', mock:'EKFモック', reward:'報酬', ppo:'PPO'};
 let options;
 
 function addField(container, group, key, value, spec) {

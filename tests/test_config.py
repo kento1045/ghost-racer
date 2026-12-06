@@ -83,7 +83,7 @@ def test_phase_settings_round_trip_and_defaults(tmp_path):
     loaded = load_config(path)
     assert (loaded.seed, loaded.laps, loaded.seconds, loaded.max_steps) == (11, 2, 45, 2000)
     evaluated = evaluation_config(loaded)
-    assert (evaluated.seed, evaluated.laps, evaluated.seconds, evaluated.max_steps) == (23, 3, 90, 4500)
+    assert (evaluated.seed, evaluated.laps, evaluated.seconds, evaluated.max_steps) == (23, 3, 90, 9000)
     assert (evaluated.episodes, evaluated.source) == (4, "truth")
     assert evaluated.settings is loaded.settings
     assert json.dumps(config_dict(loaded)) == json.dumps(config_dict(config))
@@ -95,7 +95,7 @@ def test_phase_settings_round_trip_and_defaults(tmp_path):
 def test_legacy_limits_apply_to_both_phases():
     config = parse_config({"laps": 3, "seed": 17, "episodes": 2, "source": "truth"})
     evaluated = evaluation_config(config)
-    assert (config.seconds, config.max_steps) == (90, 4500)
+    assert (config.seconds, config.max_steps) == (90, 9000)
     assert (evaluated.laps, evaluated.seed, evaluated.episodes, evaluated.source) == (3, 17, 2, "truth")
 
 
@@ -136,4 +136,36 @@ def test_each_environment_receives_its_phase_limits(tmp_path):
     for constructor, laps in ((training, 2), (evaluation, 3)):
         assert constructor.call_args.kwargs["laps"] == laps
         assert constructor.call_args.kwargs["max_seconds"] == 30 * laps
-        assert constructor.call_args.kwargs["max_steps"] == 1500 * laps
+        assert constructor.call_args.kwargs["max_steps"] == 3000 * laps
+
+
+def test_simulation_and_training_share_profile_delays(tmp_path):
+    from learning.train import make_race_env
+    from web.jobs import run_simulation
+
+    jobs = Jobs(tmp_path / "runs")
+    actor = jobs.output / "models" / "test" / "actor.pt"
+    actor.parent.mkdir(parents=True)
+    actor.touch()
+    delays = {"camera": 65, "telemetry": 32, "sticks": 24}
+    profile = {"settings": {"delays_ms": delays}, "training": {"observations": "simulation"},
+               "evaluation": {"replays": str(jobs.output / "replays")}}
+    job = {"mode": "sim", "seconds": 2, "config": profile, "model": "models/test/actor.pt"}
+    function, config, options = jobs.job_config(job)
+    assert function is run_simulation
+    assert options == dict(actor_path=actor, seconds=2, output=jobs.output / "sim")
+    with patch("learning.train.GateEnv", side_effect=RuntimeError("configured")) as factory:
+        with pytest.raises(RuntimeError, match="configured"):
+            make_race_env({}, config)
+        assert factory.call_args.kwargs["sensor_delays"] == delays
+    assert config_dict(config)["settings"]["delays_ms"] == delays
+    with pytest.raises(ValueError):
+        jobs.job_config({**job, "model": "../actor.pt"})
+    with pytest.raises(ValueError):
+        jobs.job_config({**job, "seconds": 0})
+    assert "observations" not in config_dict(config)["training"]
+    for key in delays:
+        with pytest.raises(ValueError):
+            parse_config({"settings": {"delays_ms": {key: 0}}})
+    with pytest.raises(ValueError):
+        parse_config({"settings": {"delays_ms": {"camera": -1}}})

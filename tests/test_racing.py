@@ -7,7 +7,7 @@ import json
 import os
 import struct
 import subprocess
-from time import monotonic
+from time import monotonic, sleep
 import unittest
 from unittest.mock import patch
 
@@ -18,7 +18,7 @@ from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
 import torch
 
 from ghost_racer.model import Actor, HIDDEN, command, observation
-from ghost_racer.pose_estimation.ekf import EKF, EKFConfig, EKFState, MockEKFConfig
+from ghost_racer.pose_estimation.ekf import EKF, EKFConfig, EKFEstimator, EKFState, MockEKFConfig
 from learning.env import GateEnv, estimator_gate, state_from_truth
 from sim_env.circuit import crossing, gate_axes, launch, load_course, touches_gate
 from sim_env.client import Simulator
@@ -31,8 +31,8 @@ class SimulatorTests(unittest.TestCase):
         with patch("sim_env.client.subprocess.Popen") as popen, \
                 patch("sim_env.client.select.select", return_value=([True], [], [])):
             process = popen.return_value
-            process.stdin = io.StringIO()
-            process.stdout = io.StringIO('{"timestamp":1}\n{"timestamp":2}\n{"timestamp":3}\n')
+            process.stdin = io.BytesIO()
+            process.stdout = io.BytesIO(b'{"timestamp":1}\n{"timestamp":2}\n{"timestamp":3}\n')
             sim = Simulator()
             self.assertEqual(sim.reset(seed=1)["timestamp"], 1)
             self.assertEqual(sim.step(np.zeros(4))["timestamp"], 2)
@@ -51,7 +51,7 @@ class SimulatorTests(unittest.TestCase):
         with patch("sim_env.client.subprocess.Popen") as popen, \
                 patch("sim_env.client.select.select", return_value=([True], [], [])):
             process = popen.return_value
-            process.stdin, process.stdout = io.StringIO(), io.StringIO("")
+            process.stdin, process.stdout = io.BytesIO(), io.BytesIO(b"")
             sim = Simulator()
             with self.assertRaisesRegex(RuntimeError, "exited"):
                 sim.reset(seed=1)
@@ -71,6 +71,37 @@ class SimulatorTests(unittest.TestCase):
         self.assertEqual((reset.sensor(packet), reset.motors(motors)), expected)
         truth = EpisodeNoise(7, False)
         self.assertEqual((truth.sensor(packet), truth.motors(motors)), (packet, motors))
+
+    @unittest.skipUnless(os.environ.get("GHOST_RACER_INTEGRATION") == "1",
+                         "Set GHOST_RACER_INTEGRATION=1 to run Gazebo/SITL flight checks")
+    def test_camera_and_host_pause_do_not_delay_motor_commands(self):
+        course = load_course(Path(__file__).resolve().parents[1] / "sim_env/layouts/hairpin.json")
+        trajectories = []
+        for camera in (False, True):
+            sim = Simulator()
+            samples = []
+            try:
+                sim.reset(
+                    course=course, seed=7, randomize=False, camera=camera, noise=0,
+                    launch=dict(pose=[0, 0, 1, 0, 0, 0], velocity=[0, 0, 0], rates=[0, 0, 0]),
+                    action=[0, 0, 0, .55], delays_ms={"sticks": 4},
+                )
+                for step in range(100):
+                    if camera and step == 30:
+                        sleep(1)
+                    sample = sim.step(np.array([0, .1 if 30 <= step < 60 else 0, 0, .55]))
+                    self.assertTrue(sample["armed"])
+                    samples.append(sample["position"] + sample["rates"])
+            finally:
+                sim.close()
+            trajectory = np.array(samples)
+            self.assertGreater(trajectory[:, 2].min(), .8)
+            self.assertGreater(trajectory[39, 4], .3)
+            self.assertLess(abs(trajectory[-1, 4]), .05)
+            trajectories.append(trajectory)
+        difference = np.abs(trajectories[1] - trajectories[0])
+        self.assertLess(difference[:, :3].max(), .03)
+        self.assertLess(difference[:, 3:].max(), .1)
 
     @unittest.skipUnless(os.environ.get("GHOST_RACER_INTEGRATION") == "1",
                          "Set GHOST_RACER_INTEGRATION=1 to run Gazebo/SITL reset checks")
@@ -114,6 +145,29 @@ class SimulatorTests(unittest.TestCase):
 
 
 class EstimatorTests(unittest.TestCase):
+    def test_zero_gate_plane_is_not_accepted_as_a_visual_observation(self):
+        ekf = EKFEstimator(EKFConfig())
+        ekf.reset(EKFState())
+        with self.assertRaisesRegex(ValueError, "unit plane normals"):
+            ekf.update_gate_lines([[1, 0, 0]], [[0, 0, 0]], [0, 0, 0], [.01], 0)
+
+    def test_camera_prior_uses_exposure_time_between_imu_samples(self):
+        ekf, reference = [EKFEstimator(EKFConfig()) for _ in range(2)]
+        for estimator in (ekf, reference):
+            estimator.reset(EKFState(is_valid=True))
+        acceleration, gyro = [1, 0, -9.80665], [0, 0, 4]
+        ekf.update_imu(acceleration, gyro, .02)
+        ekf.update_pnp([.001, -.002, 0], None, np.eye(3) * .01, .005)
+        reference.update_imu(acceleration, gyro, .005)
+        reference.update_pnp([.001, -.002, 0], None, np.eye(3) * .01, .005)
+        reference.update_imu(acceleration, gyro, .013)
+        prior, expected = ekf.state_at(.013), reference.get_state()
+        self.assertEqual(prior.timestamp, .013)
+        for field in ("position", "velocity", "orientation", "covariance"):
+            np.testing.assert_allclose(getattr(prior, field), getattr(expected, field), atol=1e-12)
+        self.assertEqual(ekf.get_state().timestamp, .02)
+        self.assertIsNone(ekf.state_at(.021))
+
     def test_delayed_camera_matches_chronological_updates(self):
         filters = [EKF(), EKF()]
         for ekf in filters:
@@ -172,7 +226,7 @@ class EstimatorTests(unittest.TestCase):
             ekf.update_imu([0, 0, 0], [0, 0, 0], state.timestamp)
 
     def test_mock_delay_dropout_and_repeatability(self):
-        cfg = MockEKFConfig(output_delay=0.04, max_visual_age=0.04, detection_probability=0.0)
+        cfg = MockEKFConfig(imu_hz=50, output_delay=0.04, max_visual_age=0.04, detection_probability=0.0)
         ekf = EKF(mock=True, mock_config=cfg)
         results = []
         for _ in range(2):
@@ -328,10 +382,10 @@ class RaceTests(unittest.TestCase):
                 sim.sample["position"] = gate["center"] + 0.1 * normal
                 action = np.array([0.1, 0.15, -0.2, 0.3], dtype=np.float32)
                 obs, reward, terminated, truncated, info = env.step(action)
-                np.testing.assert_array_equal(obs[-4:], action)
+                np.testing.assert_array_equal(obs[-4:], env.action)
                 expected = 5.0 - 0.02 * 0.1
                 if i == 0:
-                    change = action - np.array([0, 0, 0, 0.35])
+                    change = env.action - np.array([0, 0, 0, 0.35])
                     expected -= 0.03 * np.sum(change**2)
                 if i == len(course["gates"]) - 1:
                     expected += 15.0
@@ -403,7 +457,7 @@ class RaceTests(unittest.TestCase):
                 sim.sample[key] = value
                 new_distance = np.linalg.norm(sim.sample["position"] - np.array(center))
                 _, reward, terminated, truncated, info = env.step([0, 0, 0, 0.3])
-                expected = old_distance - new_distance - 0.02 * 0.1 - 0.03 * 0.05**2
+                expected = old_distance - new_distance - 0.02 * 0.1
                 if reason != "step_limit":
                     expected -= 5
                 self.assertAlmostEqual(reward, expected)

@@ -2,7 +2,7 @@ PYTHON ?= python3.11
 VENV := .venv/bin/python
 ARGS ?=
 .DEFAULT_GOAL := start
-.PHONY: start setup build train evaluate test
+.PHONY: start setup build train evaluate test sim
 
 start: setup
 	$(VENV) -m uvicorn web.app:app --host 127.0.0.1 --port 8766
@@ -16,6 +16,11 @@ setup: .venv/.installed
 
 build:
 	./sim_env/scripts/build.sh
+
+sim: setup
+	sh sim_env/scripts/ensure-docker.sh
+	./sim_env/scripts/build.sh --ensure
+	$(VENV) -m ghost_racer.main sim $(ARGS)
 
 train: setup
 	$(VENV) -m learning train $(ARGS)

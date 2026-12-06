@@ -30,6 +30,27 @@ def state_from_truth(sample):
     )
 
 
+def state_from_launch(start, timestamp):
+    roll, pitch, yaw = np.array(start["pose"][3:]) / 2
+    cr, cp, cy = np.cos([roll, pitch, yaw])
+    sr, sp, sy = np.sin([roll, pitch, yaw])
+    quat = [
+        cr * cp * cy + sr * sp * sy,
+        sr * cp * cy - cr * sp * sy,
+        cr * sp * cy + sr * cp * sy,
+        cr * cp * sy - sr * sp * cy,
+    ]
+    return state_from_truth(
+        dict(
+            position=start["pose"][:3],
+            velocity=start["velocity"],
+            orientation=quat,
+            rates=start["rates"],
+            timestamp=timestamp,
+        )
+    )
+
+
 def estimator_gate(gate):
     half_yaw = (np.pi / 2 - radians(gate["yaw_deg"])) / 2
     return Gate(ned(gate["center"]), [np.cos(half_yaw), 0.0, 0.0, np.sin(half_yaw)])
@@ -55,14 +76,16 @@ def perception_penalty(sample, gate, camera, weight):
 
 def compute_reward(distance_gain, dt, rates, action_change, offset, reason, perception):
     reward = distance_gain - dt * (0.1 + 0.02 * rates**2)
-    reward -= 0.03 * np.sum(action_change**2)
+    # Weights were tuned at 20 ms. Preserve penalties per second for a fixed
+    # view angle and for sticks changing at a fixed rate.
+    reward -= 0.03 * np.sum(action_change**2) * (0.02 / dt)
     if offset is not None:
         reward += 5.0 - offset
     if reason == "finished":
         reward += 15.0
     elif reason in ("lost_control", "out_of_bounds", "collision"):
         reward -= 5.0
-    return float(reward - perception)
+    return float(reward - perception * (dt / 0.02))
 
 
 class RaceEnv(gym.Env):
@@ -72,18 +95,21 @@ class RaceEnv(gym.Env):
         simulator=None,
         *,
         max_seconds=30.0,
-        max_steps=1500,
+        max_steps=3000,
         laps=1,
         airframe=None,
         betaflight=None,
         lambda_perc=0.0,
         mock_config=None,
+        sensor_delays=None,
     ):
         super().__init__()
         if not np.isfinite(lambda_perc) or lambda_perc < 0:
             raise ValueError("lambda_perc must be finite and non-negative")
         self.lambda_perc = lambda_perc
         self.course = course
+        self.sensor_delays = sensor_delays
+        self.sensors = None
         self.sim = simulator if simulator is not None else Simulator()
         self.gates = [estimator_gate(g) for g in course["gates"]]
         self.mock_config = replace(mock_config or MockEKFConfig(), gates=self.gates)
@@ -103,7 +129,10 @@ class RaceEnv(gym.Env):
         self.active = False
 
     def _observe(self):
-        state = state_from_truth(self.sample)
+        if self.sensors:
+            state, _, _ = self.sensors.update(self.sample)
+        else:
+            state = state_from_truth(self.sample)
         if self.estimator:
             self.estimator.update_ground_truth(
                 state.position,
@@ -133,9 +162,14 @@ class RaceEnv(gym.Env):
             action=self.action.tolist(),
             randomize=randomized,
             airframe=self.airframe, betaflight=self.betaflight,
+            **({"camera": True, "delays_ms": self.sensor_delays} if self.sensor_delays is not None else {}),
         )
         self.estimator = None
-        if options.get("mock", False):
+        if self.sensor_delays is not None:
+            from sim_env.perception import SensorEstimator
+            self.sensors = SensorEstimator(self.course, self.airframe.get("camera_tilt_deg", 0),
+                                           state_from_launch(initial, self.sample["timestamp"]))
+        elif options.get("mock", False):
             c = self.mock_config
             scale = self.np_random.uniform(0.8, 1.2) if randomized else 1.0
             config = replace(
@@ -179,6 +213,8 @@ class RaceEnv(gym.Env):
         action = np.asarray(action, dtype=np.float32)
         if not self.action_space.contains(action):
             raise ValueError("Invalid RPYT command")
+        if self.sensors and (not self.estimate.is_valid or self.sample["timestamp"] - self.estimate.timestamp > .15):
+            action = np.array([0., 0., 0., .35], dtype=np.float32)
         old = self.sample
         try:
             self.sample = self.sim.step(action)

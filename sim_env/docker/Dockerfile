@@ -24,6 +24,9 @@ RUN git apply /tmp/sitl-clock.patch && git apply /tmp/sitl-step.patch && git app
 FROM ${UPSTREAM}
 USER root
 RUN /usr/bin/python3 -c 'import numpy; from gz.sim8 import Link, TestFixture'
+COPY gazebo-motor-queue.patch /tmp/gazebo-motor-queue.patch
+RUN cd /home/devpod/aeroloop_gazebo && git apply /tmp/gazebo-motor-queue.patch && \
+    cmake --build plugins/build -j2
 COPY rotors /tmp/whoop-rotors
 RUN cmake -S /tmp/whoop-rotors -B /tmp/whoop-build -DCMAKE_BUILD_TYPE=Release && \
     cmake --build /tmp/whoop-build -j2 && install /tmp/whoop-build/libWhoopRotors.so /usr/local/lib/

@@ -6,6 +6,7 @@ All times are seconds on the same monotonic/simulation clock. SI units.
 from dataclasses import dataclass, field, replace
 from bisect import bisect_left, bisect_right
 from collections import deque
+from functools import partial
 from typing import Optional, Sequence
 
 import numpy as np
@@ -162,7 +163,7 @@ class MockEKFConfig:
     max_gate_distance: float = 8.0
     detection_probability: float = 0.9
     camera_hz: float = 60.0
-    imu_hz: float = 50.0
+    imu_hz: float = 45.0
     output_delay: float = 0.02
     position_noise_std: float = 0.015
     velocity_noise_std: float = 0.04
@@ -329,6 +330,10 @@ class EKFEstimator:
             residual = tangent @ residual
             h = tangent @ h
             cov = tangent @ cov @ tangent.T
+        return self._correct_measurement(s, residual, h, cov, threshold)
+
+    def _correct_measurement(self, s, residual, h, cov, threshold):
+        x, p = s.x, s.p
         innovation = _sym(h @ p @ h.T + cov)
         # Pseudoinverse accommodates rank-three quaternion tangent covariance.
         inv = np.linalg.pinv(innovation, hermitian=True)
@@ -340,6 +345,17 @@ class EKFEstimator:
         xx, pp = _normalize_state(x + k @ residual, a @ p @ a.T + k @ cov @ k.T)
         return replace(s, x=xx, p=pp, visual_t=s.t), True
 
+    def _correct_gate_lines(self, s, points, normals, offset, deviations):
+        rotation = _rot(s.x[6:10])
+        relative = (points - s.x[:3]) @ rotation
+        residual = -np.einsum("ij,ij->i", normals, relative - offset)
+        h = np.zeros((len(points), 16))
+        h[:, :3] = -normals @ rotation.T
+        h[:, 6:10] = np.cross(normals, relative) @ (4 * _tangent(s.x[6:10]).T)
+        # Conservative four-sigma bound for a chi-square innovation with N constraints.
+        threshold = len(points) + 4 * np.sqrt(2 * len(points))
+        return self._correct_measurement(s, residual, h, np.diag(deviations**2), threshold)
+
     def _replay(self, timestamp, serial):
         # A cached IMU snapshot contains every accepted observation up to its time.
         first = bisect_left(self.snapshots, timestamp, key=lambda sample: sample.t)
@@ -350,8 +366,8 @@ class EKFEstimator:
 
         def correct_at(prediction, observation):
             nonlocal accepted
-            _, identifier, pos, ori, cov = observation
-            corrected, valid = self._correct(prediction, pos, ori, cov)
+            _, identifier, correct = observation
+            corrected, valid = correct(prediction)
             if identifier == serial:
                 accepted = valid
             return corrected if valid else None
@@ -405,17 +421,57 @@ class EKFEstimator:
         pos = _vec(position, 3)
         ori = None if orientation is None else _quat(orientation)
         cov = _cov(covariance, 3 if ori is None else 7)
+        return self._update_visual(partial(self._correct, pos=pos, ori=ori, cov=cov), t)
+
+    def update_gate_lines(self, points, normals, offset, deviations, timestamp):
+        """Fuse NED map points with FRD bearing planes; offsets/deviations are metres."""
+        self._require_reset()
+        points, normals, deviations = [np.array(value, dtype=float, copy=True)
+                                       for value in (points, normals, deviations)]
+        if (points.ndim != 2 or points.shape[1] != 3 or len(points) == 0
+                or normals.shape != points.shape or deviations.shape != (len(points),)
+                or not all(np.isfinite(value).all() for value in (points, normals, deviations))
+                or not np.allclose(np.linalg.norm(normals, axis=1), 1)
+                or (deviations <= 0).any()):
+            raise ValueError("Expected finite gate points, unit plane normals and positive deviations")
+        correct = partial(self._correct_gate_lines, points=points, normals=normals,
+                          offset=_vec(offset, 3), deviations=deviations)
+        return self._update_visual(correct, _time(timestamp))
+
+    def _update_visual(self, correct, t):
         if t < self.base.t or t > self.current.t:
             return False  # future observations must be retried by caller
         i = self.serial
         self.serial += 1
-        self.observations.append((t, i, pos, ori, cov))
+        self.observations.append((t, i, correct))
         self.observations.sort(key=lambda o: (o[0], o[1]))
         return self._replay(t, i)
 
+    def state_at(self, timestamp):
+        """Replay the enclosing IMU interval up to the camera exposure time."""
+        self._require_reset()
+        if timestamp < self.base.t or timestamp > self.current.t:
+            return None
+        idx = bisect_right(self.snapshots, timestamp, key=lambda sample: sample.t)
+        snapshot = self.snapshots[idx-1] if idx else self.base
+        if snapshot.t < timestamp:
+            _, acceleration, gyro = self.imus[idx]
+            first = bisect_right(self.observations, snapshot.t, key=lambda obs: obs[0])
+            for t, _, correct in self.observations[first:]:
+                if t > timestamp:
+                    break
+                prediction = self._predict(snapshot, acceleration, gyro, t)
+                corrected, accepted = correct(prediction)
+                if accepted:
+                    snapshot = corrected
+            snapshot = self._predict(snapshot, acceleration, gyro, timestamp)
+        return self._state(snapshot)
+
     def get_state(self):
         self._require_reset()
-        s = self.current
+        return self._state(self.current)
+
+    def _state(self, s):
         x = s.x
         valid = (
             s.imu_seen

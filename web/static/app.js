@@ -1,4 +1,4 @@
-const names = {train: '学習', evaluate: '評価'};
+const names = {train: '学習', evaluate: '評価', sim: 'シミュレーション'};
 const states = {running: '実行中', stopping: '停止中', stopped: '停止済み', completed: '完了', failed: '失敗'};
 const el = id => document.getElementById(id);
 let state = null, busy = false;
@@ -65,29 +65,58 @@ async function loadCatalog() {
 
 function render() {
   const running = state && ['running', 'stopping'].includes(state.status);
+  const sim = el('mode').value === 'sim';
+  el('trainingResults').hidden = sim;
+  el('mode').disabled = busy || Boolean(running);
+  el('simModelField').hidden = el('simDurationField').hidden = !sim;
+  el('simSeconds').disabled = !sim || Boolean(running);
+  el('simModel').disabled = !sim || Boolean(running);
+  el('start').textContent = names[el('mode').value] + 'を開始';
+  if (state) {
+    const models = Object.keys(state.models);
+    el('simModelLabel').textContent = '制御モデル（' + models.length + '件）';
+    if (JSON.stringify(models) !== el('simModel').dataset.models) {
+      const selected = el('simModel').value;
+      el('simModel').replaceChildren(...models.map(path => new Option(path, path)));
+      if (models.includes(selected)) el('simModel').value = selected;
+      el('simModel').dataset.models = JSON.stringify(models);
+    }
+  }
   let reason = '';
   if (!state) reason = connectionError || 'サーバーの状態を確認しています…';
   else if (running) reason = '現在のジョブが終了すると開始できます。';
   else if (busy) reason = 'リクエストを送信しています…';
   else if (!profile) reason = profileError || (!catalogReady || el('profile').options.length ? '設定を読み込んでいます…' : '保存済み設定がありません。');
   else if (!el('course').value) reason = 'コースレイアウトを選択してください。';
+  else if (sim && !el('simModel').value) reason = '制御モデルを選択してください。';
+  else if (sim && (!el('simSeconds').value || !el('simSeconds').validity.valid)) reason = '実行時間は1〜600の整数で指定してください。';
   el('startReason').textContent = reason;
   el('start').disabled = Boolean(reason);
   el('stop').disabled = busy || state?.status !== 'running';
   renderProgress();
+  if (typeof updateSimulation === 'function') updateSimulation(state, sim);
 }
 
 function renderProgress() {
+  const log = el('simErrorLog');
+  log.hidden = !(state?.mode === 'sim' && state.simRun && state.status === 'failed');
+  if (!log.hidden) log.href = '/api/simulations/' + encodeURIComponent(state.simRun) + '/log';
   const bar = el('jobProgress');
   let status = state ? '待機中' : 'サーバーに接続できません';
   bar.hidden = !starting && !state?.mode;
   if (starting) {
     bar.removeAttribute('value');
-    status = '学習の開始をリクエスト中…';
+    status = names[el('mode').value] + 'の開始をリクエスト中…';
   } else if (state?.mode) {
     const phase = state.episode ? '評価' : names[state.mode];
     status = phase + ' · ' + states[state.status];
-    if (state.episode) {
+    if (state.mode === 'sim') {
+      const phases = {preparing: '準備中', running: '実行中', saving: '保存中'};
+      const label = state.status === 'running' ? phases[state.simPhase] : states[state.status];
+      status = 'シミュレーション · ' + label + ' · ' + state.step + ' / ' + state.requested + ' ステップ';
+      bar.max = state.requested;
+      bar.value = state.step;
+    } else if (state.episode) {
       bar.max = state.episodes;
       bar.value = state.status === 'completed' ? state.episodes : state.episode - 1;
       status += ' · 第 ' + state.episode + ' / ' + state.episodes + ' 走';
@@ -107,6 +136,9 @@ function renderProgress() {
   if (el('status').textContent !== status) el('status').textContent = status;
 }
 
+el('mode').onchange = render;
+el('simModel').onchange = render;
+el('simSeconds').oninput = render;
 el('course').onchange = () => {
   coursePicked = true;
   render();
@@ -120,6 +152,7 @@ async function refresh() {
       if (!response.ok) throw Error();
       const snapshot = await response.json();
       if (!busy && version === requestVersion) {
+        if (!state && snapshot.mode === 'sim') el('mode').value = 'sim';
         state = snapshot;
         connectionError = '';
         if (catalogReady && profileError && !loadingProfile && el('profile').value) selectProfile();
@@ -133,7 +166,7 @@ async function refresh() {
     render();
   }
   setTimeout(refresh, 1000);
-  if (state && typeof updateReports === 'function') updateReports(state);
+  if (state && el('mode').value !== 'sim' && typeof updateReports === 'function') updateReports(state);
 }
 
 async function send(path, data) {
@@ -164,7 +197,9 @@ el('settings').onsubmit = event => {
   event.preventDefault();
   if (el('start').disabled) return;
   const config = {...profile, course: el('course').value};
-  send('start', {mode: 'train', config});
+  const mode = el('mode').value;
+  const options = mode === 'sim' ? {model: el('simModel').value, seconds: el('simSeconds').valueAsNumber} : {};
+  send('start', {mode, config, ...options});
 };
 
 loadCatalog();

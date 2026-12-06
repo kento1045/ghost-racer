@@ -1,4 +1,6 @@
 from contextlib import asynccontextmanager
+import json
+import re
 from pathlib import Path
 
 import plotly
@@ -144,3 +146,55 @@ def report(name: str):
 @app.get("/api/replay/{name:path}")
 def replay(name: str):
     return FileResponse(record_path(jobs.output / "replays", name))
+
+
+def simulation_directory(run_id):
+    root = jobs.output / "sim"
+    if not re.fullmatch(r"[0-9]{8}_[0-9]{6}_[0-9a-f]{8}", run_id):
+        raise HTTPException(404, "実行記録が見つかりません")
+    directory = root / run_id
+    if directory.is_symlink() or not directory.is_dir():
+        raise HTTPException(404, "実行記録が見つかりません")
+    return directory
+
+
+def simulation_file(directory, name):
+    path = directory / name
+    if path.is_symlink() or not path.is_file():
+        raise HTTPException(404, "記録ファイルが見つかりません")
+    return path
+
+
+@app.get("/api/simulations")
+def simulations():
+    result = []
+    for path in sorted((jobs.output / "sim").glob("*/run.json"), reverse=True):
+        if path.is_symlink() or path.parent.is_symlink():
+            continue
+        try:
+            manifest = json.loads(path.read_text())
+        except (ValueError, OSError):
+            continue
+        if manifest.get("status") in ("completed", "interrupted") and manifest.get("counts", {}).get("frames"):
+            result.append(dict(id=path.parent.name, status=manifest["status"]))
+    return result
+
+
+@app.get("/api/simulations/{run_id}/{resource}")
+def simulation_result(run_id: str, resource: str):
+    from ghost_racer.recording import browser_video
+    directory = simulation_directory(run_id)
+    manifest = json.loads(simulation_file(directory, "run.json").read_text())
+    if manifest["status"] == "running":
+        raise HTTPException(409, "記録中です")
+    if resource == "video":
+        source = simulation_file(directory, "camera.mp4")
+        path = source if manifest.get("video_codec") == "h264" else browser_video(source)
+        return FileResponse(path, media_type="video/mp4")
+    if resource == "steps":
+        return FileResponse(simulation_file(directory, "steps.jsonl"), media_type="application/x-ndjson")
+    if resource == "log":
+        return FileResponse(simulation_file(directory, "simulator.log"), media_type="text/plain")
+    if resource == "summary":
+        return manifest
+    raise HTTPException(404, "記録ファイルが見つかりません")

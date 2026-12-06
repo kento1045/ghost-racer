@@ -5,11 +5,16 @@ import select
 import subprocess
 from uuid import uuid4
 
+import numpy as np
+
+from sim_env.vision import HEIGHT, WIDTH
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class Simulator:
-    def __init__(self):
+    def __init__(self, stderr=None):
+        self.stderr = stderr
         self.process = None
         self.name = f"ghost-racer-{uuid4().hex}"
 
@@ -20,21 +25,31 @@ class Simulator:
                 cwd=ROOT,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
-                text=True,
-                bufsize=1,
+                stderr=self.stderr,
+                # The host handles terminal Ctrl+C, finalizes the recording and
+                # closes stdin to let the worker exit and Compose remove it.
+                start_new_session=True,
             )
         return self._exchange(dict(reset=episode), timeout=120)
 
     def _exchange(self, value, timeout):
         try:
-            self.process.stdin.write(json.dumps(value, allow_nan=False) + "\n")
+            self.process.stdin.write((json.dumps(value, allow_nan=False) + "\n").encode())
             self.process.stdin.flush()
             if not select.select([self.process.stdout], [], [], timeout)[0]:
                 raise TimeoutError("Gazebo/Betaflight response timed out")
             line = self.process.stdout.readline()
             if not line:
                 raise RuntimeError("Simulator exited before returning a state. See its stderr.")
-            return json.loads(line)
+            sample = json.loads(line)
+            for frame in sample.get("frames", []):
+                if frame["size"] != WIDTH * HEIGHT * 3:
+                    raise ValueError("Unexpected RGB frame size")
+                raw = self.process.stdout.read(frame["size"])
+                if len(raw) != frame["size"]:
+                    raise EOFError("Truncated camera frame")
+                frame["rgb"] = np.frombuffer(raw, np.uint8).reshape(HEIGHT, WIDTH, 3)
+            return sample
         except BaseException:
             self.close()
             raise

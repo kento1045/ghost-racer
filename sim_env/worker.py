@@ -5,6 +5,7 @@ replaces the model (including contacts, rotors and randomized physics), clears
 bridge noise/delay/battery state, settles the sensors, then arms for launch.
 Course geometry and FC settings remain fixed for the lifetime of a worker.
 """
+from collections import deque
 import json
 import os
 from pathlib import Path
@@ -23,7 +24,7 @@ import numpy as np
 from sim_env.build_course import build_world
 from sim_env.sitl import FlightController, NEUTRAL, channels
 
-PHYSICS_STEPS = 10  # 10 x 2 ms per control decision
+PHYSICS_STEPS = 5  # 100 Hz stick commands, 500 Hz physics
 
 
 def xyz(vector):
@@ -37,6 +38,8 @@ class WorldRunner:
         self.impulse = None
         self.positions = None
         self.state = None
+        self.pose_history = {}
+        self.record_poses = False
         self.node = Node()
         self.fixture = TestFixture(str(path))
         self.fixture.on_pre_update(self.prepare)
@@ -81,6 +84,11 @@ class WorldRunner:
             rates=xyz(rates),
         )
 
+        if self.record_poses:
+            self.pose_history[round(self.state["timestamp"], 6)] = self.state
+            if len(self.pose_history) > self.history_ticks:
+                del self.pose_history[next(iter(self.pose_history))]
+
         if self.positions is not None:
             self.positions.append(self.state["position"])
 
@@ -120,11 +128,17 @@ class Session:
         self.course = request["course"]
         self.settings = request.get("betaflight")
         self.rng = np.random.default_rng(request["seed"])
+        self.camera = request.get("camera", False)
+        self.commands = deque()
         path = Path(directory, "race.sdf")
-        path.write_text(build_world(self.course, self.rng, request["randomize"], request.get("airframe")))
+        path.write_text(build_world(self.course, self.rng, request["randomize"], request.get("airframe"), self.camera))
         self.fc = FlightController(directory, request["seed"], request["randomize"], self.settings)
         try:
             self.world = WorldRunner(path)
+            self.sensors = None
+            if self.camera:
+                from sim_env.sensors import Sensors
+                self.sensors = Sensors(self.world.node)
         except BaseException:
             self.fc.close()
             raise
@@ -133,6 +147,18 @@ class Session:
     def reset(self, request):
         if request["course"] != self.course or request.get("betaflight") != self.settings:
             raise ValueError("Close the simulator before changing its course or Betaflight settings")
+        if request.get("camera", False) != self.camera:
+            raise ValueError("Start a new worker to change camera mode")
+        delays = dict(camera=35, telemetry=12, sticks=4 if self.camera else 0)
+        delays.update(request.get("delays_ms", {}))
+        if any(not np.isfinite(ms) or ms < 0 for ms in delays.values()):
+            raise ValueError("Delays must be finite and non-negative")
+        self.delays = {key: ms / 1000 for key, ms in delays.items()}
+        self.world.history_ticks = 500 + int(np.ceil(delays["camera"] / 2))
+        self.random_stick_delay = "sticks" not in request.get("delays_ms", {}) and request["randomize"]
+        self.commands.clear()
+        self.world.pose_history.clear()
+        self.world.record_poses = self.camera and request.get("labels", False)
         self.randomize = request["randomize"]
         self.fc.check()
         self.fc.sticks[:] = NEUTRAL
@@ -148,7 +174,7 @@ class Session:
                 raise RuntimeError("Betaflight failed to disarm before reset")
             self.fc.reset_noise(request["seed"], self.randomize, reset_fc=True)
             self.rng = np.random.default_rng(request["seed"])
-            sdf = build_world(self.course, self.rng, self.randomize, request.get("airframe"))
+            sdf = build_world(self.course, self.rng, self.randomize, request.get("airframe"), self.camera)
             self.world.replace_airframe(sdf)
             # Low throttle clears PID I terms; stationary samples flush sensor filters.
             self.world.advance(250)
@@ -161,22 +187,39 @@ class Session:
             if self.fc.armed(self.world.state["timestamp"], require_all=True):
                 break
         else:
-            raise RuntimeError("Betaflight failed to arm")
+            raise RuntimeError(f"Betaflight failed to arm (seed={request['seed']}, Gazebo={self.world.state})")
         self.fc.sticks[:] = channels(request["action"])
         self.world.initial = request["launch"]
         self.world.advance(2)
+        if self.camera:
+            self.sensors.reset(self.world.state["timestamp"], request.get("noise", 0.35),
+                               request["seed"], self.world.record_poses, self.delays)
         return dict(self.world.state, armed=True)
 
     def step(self, action):
         self.fc.check()
         self.world.positions = []
-        delay = int(self.rng.integers(0, 4)) if self.randomize else 0
-        if delay:
-            self.world.advance(delay)
-        self.fc.sticks[:] = channels(action)
-        self.world.advance(PHYSICS_STEPS - delay)
-        return dict(self.world.state, positions=self.world.positions,
-                    armed=self.fc.armed(self.world.state["timestamp"]))
+        now = self.world.state["timestamp"]
+        delay_ticks = int(np.ceil(self.delays["sticks"] / .002))
+        if self.random_stick_delay:
+            delay_ticks += int(self.rng.integers(0, 4))
+        self.commands.append((now + delay_ticks * 0.002, channels(action)))
+        end = now + PHYSICS_STEPS * 0.002
+        while self.commands and self.commands[0][0] < end - 1e-9:
+            due, sticks = self.commands.popleft()
+            ticks = round((due - self.world.state["timestamp"]) / 0.002)
+            if ticks > 0:
+                self.world.advance(ticks)
+            self.fc.sticks[:] = sticks
+        self.world.advance(round((end - self.world.state["timestamp"]) / 0.002))
+        sample = dict(self.world.state, positions=self.world.positions,
+                      armed=self.fc.armed(self.world.state["timestamp"]))
+        if self.sensors:
+            sample.update(self.sensors.receive(sample["timestamp"]))
+            if self.world.record_poses:
+                for frame in sample["frames"]:
+                    frame["pose"] = self.world.pose_history[round(frame["timestamp"], 6)]
+        return sample
 
 
 def serve(output):
@@ -194,7 +237,11 @@ def serve(output):
                     sample = session.step(message)
                 else:
                     raise ValueError("Expected an episode reset or an action after reset")
-                print(json.dumps(sample, allow_nan=False), file=output, flush=True)
+                payloads = sample.pop("_payloads", ())
+                output.write((json.dumps(sample, allow_nan=False) + "\n").encode())
+                for payload in payloads:
+                    output.write(payload)
+                output.flush()
         finally:
             if session is not None:
                 session.fc.close()
@@ -202,6 +249,6 @@ def serve(output):
 
 if __name__ == "__main__":
     # Gazebo plugins log from C++. Reserve the original stdout for JSON replies.
-    with os.fdopen(os.dup(1), "w") as output:
+    with os.fdopen(os.dup(1), "wb") as output:
         os.dup2(2, 1)
         serve(output)

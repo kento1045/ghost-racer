@@ -16,5 +16,10 @@ make start
 操作画面にアクセスする
 [http://127.0.0.1:8766/](http://127.0.0.1:8766/) 
 
+シミュレーションを実行する
+```
+make sim ARGS="--actor runs/model/hash/actor.pt"
+```
+
 ## 仕様書
-[技術仕様書](docs/architecture.md)
+[技術仕様書](docs/)

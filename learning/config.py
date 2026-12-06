@@ -78,11 +78,18 @@ class RewardConfig:
 
 
 @dataclass
+class DelayConfig:
+    camera: float = number("映像受信遅延 (ms)", 35, 0.001)
+    telemetry: float = number("IMU 受信遅延 (ms)", 12, 0.001)
+    sticks: float = number("スティック指令遅延 (ms)", 4, 0.001)
+
+
+@dataclass
 class PPOConfig:
     learning_rate: float = number('学習率', 5e-05, 1e-09, 1)
     n_epochs: int = number('更新エポック数', 10, 1, 100, 1)
-    gamma: float = number('割引率 γ', 0.99, 0, 1)
-    gae_lambda: float = number('GAE λ', 0.95, 0, 1)
+    gamma: float = number('割引率 γ', 0.99**0.5, 0, 1)
+    gae_lambda: float = number('GAE λ', 0.95**0.5, 0, 1)
     clip_range: float = number('クリップ幅', 0.2, 0.0001, 1)
     ent_coef: float = number('エントロピー係数', 0.0, 0, 10)
     vf_coef: float = number('価値損失の係数', 0.5, 0, 10)
@@ -126,12 +133,13 @@ MOCK_FIELDS = {
 for key, spec in MOCK_FIELDS.items():
     spec["default"] = getattr(MockEKFConfig(), key)
 
-SCHEMA = dict(airframe=numeric_schema(AirframeConfig), betaflight=numeric_schema(BetaflightConfig),
+SCHEMA = dict(delays_ms=numeric_schema(DelayConfig), airframe=numeric_schema(AirframeConfig), betaflight=numeric_schema(BetaflightConfig),
               reward=numeric_schema(RewardConfig), mock=MOCK_FIELDS, ppo=numeric_schema(PPOConfig))
 
 
 @dataclass
 class Parameters:
+    delays_ms: DelayConfig = field(default_factory=DelayConfig)
     airframe: AirframeConfig = field(default_factory=AirframeConfig)
     betaflight: BetaflightConfig = field(default_factory=BetaflightConfig)
     mock: MockEKFConfig = field(default_factory=MockEKFConfig)
@@ -187,6 +195,7 @@ def parse_parameters(raw):
         for key, value in values.items():
             groups[group][key] = check_value(key, value, definitions[key])
     return Parameters(
+        delays_ms=DelayConfig(**groups["delays_ms"]),
         airframe=AirframeConfig(**groups["airframe"]),
         betaflight=BetaflightConfig(**groups["betaflight"]),
         mock=MockEKFConfig(**groups["mock"]),
@@ -219,7 +228,7 @@ class RunConfig:
         if self.seconds is None:
             self.seconds = 30 * self.laps
         if self.max_steps is None:
-            self.max_steps = 1500 * self.laps
+            self.max_steps = 3000 * self.laps
         for item in fields(self):
             spec = item.metadata
             if "min" in spec:
@@ -248,10 +257,9 @@ class EvaluationConfig(RunConfig):
 @dataclass
 class TrainingConfig(EvaluationConfig):
     steps: int = number("学習ステップ数", 8192, 1, step=1)
-    truth_steps: int = number("真値で学習するステップ数", 2048, 0, step=1)
+    truth_steps: int = number("機体ランダム化開始までのステップ数", 2048, 0, step=1)
     rollout_steps: int = number("ロールアウト長", 2048, 2, step=1)
     batch_size: int = number("バッチサイズ", 64, 2, step=1)
-    output: Path | None = option("モデル保存先（runs/models/ 直下、空欄で自動）", None)
     evaluation: EvaluationConfig | None = None
 
     def __post_init__(self):
@@ -261,7 +269,7 @@ class TrainingConfig(EvaluationConfig):
 
 
 TRAINING_FIELDS = ("seed", "laps", "seconds", "max_steps", "steps", "truth_steps",
-                   "rollout_steps", "batch_size", "output")
+                   "rollout_steps", "batch_size")
 EVALUATION_FIELDS = ("seed", "laps", "episodes", "seconds", "max_steps", "source", "replays")
 
 
@@ -282,12 +290,25 @@ def run_schema():
                 evaluation={key: specs[key] for key in EVALUATION_FIELDS})
 
 
+def migrate_training_fields(data):
+    if not isinstance(data, dict):
+        return data
+    # Older profiles stored the auto-generated run path. Never reuse that path.
+    old_path = data.get("output")
+    if old_path is not None and (not isinstance(old_path, (str, Path)) or
+                                 (ROOT / old_path).resolve().parent != ROOT / "runs/models"):
+        raise ValueError("モデルの保存先は runs/models/ に固定されています")
+    return {k: v for k, v in data.items() if k not in ("output", "observations")}
+
+
 def parse_config(data, config_type=TrainingConfig):
+    data = migrate_training_fields(data)
     check_keys(data, [item.name for item in fields(config_type)] + ["training", "evaluation"])
     if "training" in data or "evaluation" in data:
         check_keys(data, ("course", "settings", "training", "evaluation"))
         training = data.get("training", {})
         evaluation = data.get("evaluation", {})
+        training = migrate_training_fields(training)
         check_keys(training, TRAINING_FIELDS)
         check_keys(evaluation, EVALUATION_FIELDS)
         common = {key: data[key] for key in ("course", "settings") if key in data}
@@ -300,7 +321,7 @@ def parse_config(data, config_type=TrainingConfig):
     check_keys(data, [item.name for item in fields(config_type)])
     values = data.copy()
     values["settings"] = parse_parameters(values.get("settings", {}))
-    for key in ("course", "output", "replays"):
+    for key in ("course", "replays"):
         if key not in values or (key != "course" and values[key] is None):
             continue
         path = values[key]
@@ -314,7 +335,7 @@ def flat_config_dict(config):
     result = asdict(config)
     result.pop("evaluation", None)
     result["settings"] = parameters_dict(config.settings)
-    for key in ("course", "output", "replays"):
+    for key in ("course", "replays"):
         path = result.get(key)
         if path is not None:
             result[key] = str(path.relative_to(ROOT) if path.is_relative_to(ROOT) else path)

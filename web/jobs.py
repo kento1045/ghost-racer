@@ -1,4 +1,5 @@
 """Run one local training or evaluation job at a time."""
+from argparse import Namespace
 from functools import lru_cache
 from functools import partial
 from pathlib import Path
@@ -11,7 +12,8 @@ from threading import Lock, Thread
 from tempfile import TemporaryDirectory
 
 from learning.config import RunConfig, TrainingConfig, Parameters, evaluation_config, load_config, parameters_dict, parse_config, parse_parameters, save_config
-from learning.train import model_directory, run_training
+from ghost_racer.main import execute_simulation
+from learning.train import run_training
 from learning.evaluate import evaluate
 from sim_env.client import ROOT
 
@@ -61,12 +63,21 @@ def send_progress(sender, step, episode, passed):
     sender.send((step, episode, passed))
 
 
+def run_simulation(config, actor_path, seconds, output, on_event):
+    args = Namespace(mode="sim", config=None, actor=actor_path, seconds=seconds, seed=config.seed,
+                     detector=None, noise=.35, frame_output=None, camera_delay_ms=None,
+                     telemetry_delay_ms=None, stick_delay_ms=None)
+    execute_simulation(args, config, on_event=on_event, output=output, prepare=True)
+
+
 def run_job(function, config, options, sender):
     os.setsid()
     with sender:
         try:
             progress = partial(send_progress, sender)
-            if function is run_training:
+            if function is run_simulation:
+                function(config, **options, on_event=sender.send)
+            elif function is run_training:
                 # The user may edit the saved profile while this job is starting.
                 with TemporaryDirectory() as directory:
                     path = Path(directory) / "config.json"
@@ -92,6 +103,7 @@ class Jobs:
         self.process = None
         self.mode = self.course = None
         self.error = ""
+        self.sim_phase = self.sim_run = None
         self.gates_passed = self.gates_goal = 0
         self.status = "idle"
         self.step = self.episode = self.requested = 0
@@ -111,7 +123,7 @@ class Jobs:
             reports = sorted(replays.glob("**/reports/*.json"), key=file_name, reverse=True)
             return dict(
                 configs=sorted(p.name for p in self.configs.glob("*.json")), episodes=self.episodes,
-                status=self.status, mode=self.mode, jobCourse=self.course, error=self.error,
+                status=self.status, mode=self.mode, simPhase=self.sim_phase, simRun=self.sim_run, jobCourse=self.course, error=self.error,
                 passed=self.gates_passed, targetGates=self.gates_goal,
                 step=self.step, episode=self.episode, requested=self.requested,
                 actor=bool(models), courses=list(self.courses), layouts=self.layouts,
@@ -144,8 +156,6 @@ class Jobs:
         root = self.output.resolve()
         if config.course.resolve() not in self.courses.values():
             raise ValueError("一覧からコースを選択してください")
-        if config.output and config.output.resolve().parent != root / "models":
-            raise ValueError("モデルの保存先は runs/models/ の直下に指定してください")
         config = evaluation_config(config)
         if config.replays and not config.replays.resolve().is_relative_to(root / "replays"):
             raise ValueError("リプレイの保存先は runs/replays 以下に指定してください")
@@ -163,12 +173,15 @@ class Jobs:
         self.check_profile(config)
         if data.get("mode") == "train":
             return run_training, config, {}
-        if data.get("mode") != "evaluate":
+        if data.get("mode") not in ("evaluate", "sim"):
             raise ValueError("実行モードが不正です")
         models = self.models()
         model = data.get("model")
         if not isinstance(model, str) or model not in models:
-            raise ValueError("評価するモデルを選択してください")
+            raise ValueError("実行するモデルを選択してください")
+        if data["mode"] == "sim":
+            seconds = integer(data, "seconds", 10, 1, 600)
+            return run_simulation, config, dict(actor_path=models[model], seconds=seconds, output=self.output / "sim")
         evaluated = evaluation_config(config)
         return evaluate, evaluated, dict(actor_path=models[model], source=evaluated.source)
 
@@ -181,7 +194,7 @@ class Jobs:
         seed = integer(data, "seed", 7, 0, 2**32 - 1)
         laps = integer(data, "laps", 1, 1, 100)
         seconds = integer(data, "secondsPerLap", 30, 1, 600) * laps
-        max_steps = integer(data, "stepsPerLap", 1500, 1, 30000) * laps
+        max_steps = integer(data, "stepsPerLap", 3000, 1, 30000) * laps
         common = dict(course=self.courses[course], seed=seed, laps=laps, seconds=seconds,
                       max_steps=max_steps, settings=parse_parameters(data.get("settings", {})), replays=self.output / "replays")
         if mode == "train":
@@ -198,7 +211,7 @@ class Jobs:
                 raise ValueError("ロールアウトはバッチサイズの倍数、学習ステップ数はロールアウトの倍数にしてください")
             truth = integer(data, "truthSteps", 2048, 0, 10_000_000)
             config = TrainingConfig(**common, steps=count, rollout_steps=rollout, batch_size=batch,
-                                    truth_steps=truth, output=model_directory(self.output / "models"))
+                                    truth_steps=truth)
             return run_training, config, {}
         if not 1 <= count <= 100:
             raise ValueError("Evaluation runs must be between 1 and 100.")
@@ -216,8 +229,6 @@ class Jobs:
         with self.lock:
             if self.process is not None:
                 raise RuntimeError("別のジョブを実行中です")
-            if function is run_training and config.output is None:
-                config.output = model_directory(self.output / "models")
             receiver, sender = workers.Pipe(duplex=False)
             process = workers.Process(target=run_job, args=(function, config, options, sender))
             try:
@@ -232,11 +243,15 @@ class Jobs:
             self.mode, self.course = data["mode"], config.course.resolve().stem
             evaluated = evaluation_config(config)
             self.episodes = evaluated.episodes
+            self.sim_run = None
+            self.sim_phase = "preparing" if self.mode == "sim" else None
             self.status = "running"
             self.step = self.gates_passed = 0
             self.episode = int(self.mode == "evaluate")
             self.gates_goal = evaluated.laps * len(self.layouts[self.course])
             self.requested = config.steps if self.mode == "train" else config.episodes
+            if function is run_simulation:
+                self.requested = options["seconds"] * 100
             self.monitor = Thread(target=self._collect, args=(process, receiver), daemon=True)
             self.monitor.start()
 
@@ -248,6 +263,9 @@ class Jobs:
                     message = receiver.recv()
                     if isinstance(message, str):
                         diagnostic = message
+                    elif isinstance(message, dict):
+                        with self.lock:
+                            self.step, self.sim_phase, self.sim_run = message["step"], message["phase"], message["run_id"]
                     else:
                         with self.lock:
                             self.step, self.episode, self.gates_passed = message

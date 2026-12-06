@@ -5,8 +5,10 @@ import xml.etree.ElementTree as ET
 
 from sim_env.circuit import RAIL, bounds
 
+from sim_env.vision import GATE_RGB, HEIGHT, HFOV, OFFSET, WIDTH
+
 ROOT = Path(__file__).resolve().parent
-ORANGE = "1.0 0.30 0.015 1"
+GATE_COLOR = " ".join(str(channel / 255) for channel in GATE_RGB) + " 1"
 
 
 def numbers(values):
@@ -23,8 +25,8 @@ def box(link, name, size, position, color):
             material = ET.SubElement(element, "material")
             ET.SubElement(material, "ambient").text = color
             ET.SubElement(material, "diffuse").text = color
-            if color == ORANGE:
-                ET.SubElement(material, "emissive").text = "0.12 0.022 0.002 1"
+            if color == GATE_COLOR:
+                ET.SubElement(material, "emissive").text = "0.008 0.048 0.078 1"
 
 
 def static_link(world, name, pose):
@@ -34,7 +36,7 @@ def static_link(world, name, pose):
     return ET.SubElement(model, "link", name="frame")
 
 
-def build_world(course, rng, randomize, airframe=None):
+def build_world(course, rng, randomize, airframe=None, camera=False):
     sdf = ET.fromstring(
         """<sdf version="1.9"><world name="race">
       <physics name="flight" type="ignored">
@@ -90,14 +92,33 @@ def build_world(course, rng, randomize, airframe=None):
                 f"post_{sign}",
                 (RAIL, RAIL, h + 2 * RAIL),
                 (0, sign * (w + RAIL) / 2, 0),
-                ORANGE,
+                GATE_COLOR,
             )
-            box(link, f"bar_{sign}", (RAIL, w, RAIL), (0, 0, sign * (h + RAIL) / 2), ORANGE)
+            box(link, f"bar_{sign}", (RAIL, w, RAIL), (0, 0, sign * (h + RAIL) / 2), GATE_COLOR)
 
     model = ET.parse(ROOT / "models/whoop/model.sdf").getroot().find("model")
     tilt = radians((airframe or {}).get("camera_tilt_deg", 0.0))
     model.find("link[@name='body']/visual[@name='camera_housing']/pose").text = numbers(
         (0.011, 0, 0.010, 0, -tilt, 0))
+    if camera:
+        rendering = ET.SubElement(world, "plugin", filename="gz-sim-sensors-system",
+                                  name="gz::sim::systems::Sensors")
+        ET.SubElement(rendering, "render_engine").text = "ogre2"
+        sensor = ET.SubElement(model.find("link[@name='body']"), "sensor", name="fpv", type="camera")
+        ET.SubElement(sensor, "pose").text = numbers((*OFFSET, 0, -tilt, 0))
+        ET.SubElement(sensor, "topic").text = "/whoop/image"
+        ET.SubElement(sensor, "update_rate").text = "60"
+        ET.SubElement(sensor, "always_on").text = "true"
+        lens = ET.SubElement(sensor, "camera")
+        ET.SubElement(lens, "horizontal_fov").text = str(HFOV)
+        ET.SubElement(lens, "visibility_mask").text = "1"
+        image = ET.SubElement(lens, "image")
+        ET.SubElement(image, "width").text = str(WIDTH)
+        ET.SubElement(image, "height").text = str(HEIGHT)
+        ET.SubElement(image, "format").text = "R8G8B8"
+        clip = ET.SubElement(lens, "clip")
+        ET.SubElement(clip, "near").text = "0.025"
+        ET.SubElement(clip, "far").text = "100"
     if airframe:
         body = model.find("link[@name='body']/inertial")
         rotor_mass = sum(float(link.findtext("inertial/mass")) for link in model.findall("link")

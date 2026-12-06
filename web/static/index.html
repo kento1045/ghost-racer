@@ -3,25 +3,32 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Ghost Racer | 学習・評価</title>
+<title>Ghost Racer | 学習・シミュレーション</title>
 <link rel="stylesheet" href="/static/style.css">
-<script defer src="/static/app.js?v=training-form"></script>
+<script defer src="/static/app.js?v=simulation"></script>
 <script defer src="/plotly.min.js"></script>
 <script defer src="/static/replay.js?v=training-form"></script>
+<script defer src="/static/simulation.js"></script>
 </head>
 <body>
 <main>
 <h1>Ghost Racer</h1>
 <section>
-<h2 id="runTitle">学習</h2>
+<h2 id="runTitle">実行設定</h2>
 <form id="settings">
-<div class="fields" style="grid-template-columns: 1fr">
+<div class="fields">
+  <div><label for="mode">実行モード</label><select id="mode">
+    <option value="train">学習</option><option value="sim">シミュレーション</option>
+  </select></div>
   <div>
     <label for="profile">パラメータセット</label>
     <select id="profile" required></select>
     <a id="editProfile" href="/settings">パラメータセットを編集</a>
   </div>
   <div><label for="course">コースレイアウト</label><select id="course" required disabled></select></div>
+  <div id="simModelField" hidden><label for="simModel" id="simModelLabel">制御モデル</label><select id="simModel"></select></div>
+  <div id="simDurationField" hidden><label for="simSeconds">実行時間（シミュレーション秒）</label>
+    <input id="simSeconds" type="number" min="1" max="600" step="1" value="10"></div>
 </div>
 <p id="startReason" role="status">設定を読み込んでいます…</p>
 <div class="actions">
@@ -35,7 +42,19 @@
 <progress id="jobProgress" aria-labelledby="progressTitle" hidden></progress>
 <p id="status" role="status">接続中…</p>
 <p id="error" role="alert"></p>
+<a id="simErrorLog" hidden>シミュレータログを開く</a>
 </section>
+<section id="simResults" hidden>
+<h2>シミュレーション結果</h2>
+<label for="simHistory">実行記録</label><select id="simHistory"></select>
+<p id="simMessage" role="status"></p>
+<div id="simPlayback" hidden>
+<video id="simVideo" controls playsinline preload="metadata" aria-label="機体カメラの録画"></video>
+<p id="simReadout"></p>
+<div id="simPlot" aria-label="スティック指令・推定状態・指令元の時系列"></div>
+<p class="actions"><a id="simStepsLink">ステップログ</a><a id="simLogLink">シミュレータログ</a></p>
+</div></section>
+<div id="trainingResults">
 <div id="reports" hidden><h2>評価結果</h2>
 
 <label for="batch">評価の履歴</label><select id="batch"></select>
@@ -61,6 +80,7 @@
 <table class="inferenceTable"><caption>出力 · RPYT指令（4値）</caption><tbody id="modelOutputs"></tbody></table>
 </div></details>
 </div></div>
+</div>
 </main>
 </body>
 </html>

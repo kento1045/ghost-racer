@@ -34,3 +34,7 @@ th { font-weight: 400; text-align: left; }
 td { text-align: right; font-variant-numeric: tabular-nums; }
 
 #jobProgress { width: 100%; accent-color: #253440; }
+
+#simVideo { display: block; width: 100%; max-height: 48vh; margin-top: 12px; background: #13171b; }
+#simPlot { height: 430px; }
+#simReadout { font-variant-numeric: tabular-nums; }

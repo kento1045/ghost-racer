@@ -26,7 +26,8 @@ from sim_env.client import ROOT
 
 def make_race_env(course, config):
     env = GateEnv(
-        course, truth_steps=config.truth_steps, airframe=config.settings.airframe.simulator_parameters(),
+        course, sensor_delays=asdict(config.settings.delays_ms),
+        truth_steps=config.truth_steps, airframe=config.settings.airframe.simulator_parameters(),
         betaflight=asdict(config.settings.betaflight), laps=config.laps, max_seconds=config.seconds,
         max_steps=config.max_steps, mock_config=config.settings.mock,
         lambda_perc=config.settings.reward.lambda_perc,
@@ -104,9 +105,9 @@ def save_training(model, normalized, config, output):
             path.unlink(missing_ok=True)
 
 
-def model_directory(parent):
+def model_directory():
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
-    return parent / f"{stamp}_{uuid4().hex[:8]}"
+    return ROOT / "runs/models" / f"{stamp}_{uuid4().hex[:8]}"
 
 
 def run_training(config_path, on_progress=None):
@@ -116,7 +117,7 @@ def run_training(config_path, on_progress=None):
 
 
 def train_and_evaluate(config, on_progress=None):
-    output = config.output or model_directory(ROOT / "runs/models")
+    output = model_directory()
     course = load_course(config.course)
     subprocess.run([ROOT / "sim_env/scripts/build.sh", "--ensure"], check=True)
     torch.set_num_threads(1)

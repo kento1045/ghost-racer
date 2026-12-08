@@ -10,7 +10,7 @@ make start
 
 学習を実行する。
 ```sh
-make start
+make train ARGS="--config configs/hairpin.json"
 ```
 
 操作画面にアクセスする

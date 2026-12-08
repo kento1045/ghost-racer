@@ -26,6 +26,25 @@ from sim_env.race import perception_penalty
 from sim_env.sitl import EpisodeNoise, MOTORS, channels
 
 
+class TrainingTests(unittest.TestCase):
+    def test_ppo_starts_without_synthetic_observations(self):
+        from learning.config import TrainingConfig
+        from learning.train import train
+
+        config = TrainingConfig(steps=128, rollout_steps=128)
+        with patch("learning.train.make_training_env") as make_env, \
+                patch("learning.train.PPO") as ppo, \
+                patch("learning.train.save_training") as save:
+            normalized = make_env.return_value
+            model = ppo.return_value
+            train({}, config, Path("unused"), None)
+            normalized.obs_rms.update.assert_not_called()
+            normalized.normalize_obs.assert_not_called()
+            model.learn.assert_called_once_with(total_timesteps=128, callback=None)
+            save.assert_called_once_with(model, normalized, config, Path("unused"))
+            normalized.close.assert_called_once_with()
+
+
 class SimulatorTests(unittest.TestCase):
     def test_resets_share_one_process_and_close_releases_it(self):
         with patch("sim_env.client.subprocess.Popen") as popen, \
@@ -361,7 +380,9 @@ class RaceTests(unittest.TestCase):
             path = root / "current.json"
             doc = dict(actor="current", conditions={"seed": 7, "source": "mock"}, summary=summary)
             path.write_text(json.dumps(doc))
-            (root / "z.json").write_text(json.dumps(dict(doc, actor="different", conditions={"seed": 8, "source": "mock"})))
+            (root / "z.json").write_text(
+                json.dumps(dict(doc, actor="different", conditions={"seed": 8, "source": "mock"}))
+            )
             (root / "y.json").write_text(json.dumps(doc))
             self.assertNotIn("comparison", jobs.report(path))
             (root / "a.json").write_text(json.dumps(dict(doc, actor="comparable")))

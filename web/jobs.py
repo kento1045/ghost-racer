@@ -16,6 +16,7 @@ from ghost_racer.main import execute_simulation
 from learning.train import run_training
 from learning.evaluate import evaluate
 from sim_env.client import ROOT
+from sim_env.circuit import load_course
 
 workers = get_context("spawn")
 LAYOUTS = ROOT / "sim_env/layouts"
@@ -98,7 +99,6 @@ class Jobs:
         self.configs = output.parent / "configs"
         self.episodes = 0
         self.courses = {path.stem: path for path in sorted(LAYOUTS.glob("*.json"))}
-        self.layouts = {name: json.loads(path.read_text())["gates"] for name, path in self.courses.items()}
         self.lock = Lock()
         self.process = None
         self.mode = self.course = None
@@ -107,6 +107,10 @@ class Jobs:
         self.gates_passed = self.gates_goal = 0
         self.status = "idle"
         self.step = self.episode = self.requested = 0
+
+    @property
+    def layouts(self):
+        return {name: load_course(path)["gates"] for name, path in self.courses.items()}
 
     def models(self):
         paths = sorted((self.output / "models").glob("*/actor.pt"), reverse=True)

@@ -3,7 +3,7 @@ import cv2
 import numpy as np
 
 from ghost_racer.pose_estimation.pnp import ENU_NED, FLU_FRD, camera_in_world
-from sim_env.circuit import RAIL, gate_axes
+from sim_env.circuit import frame_dimensions, gate_axes
 from sim_env.vision import HEIGHT, K, OFFSET, WIDTH, corners, optical_axes, project
 
 
@@ -29,11 +29,12 @@ def match_gate_lines(mask, course, state, tilt):
     candidates = []
     for gate_index, gate in enumerate(course["gates"]):
         normal, _ = gate_axes(gate)
+        outer_size, thickness = frame_dimensions(gate)
         for outer in (False, True):
-            opening = np.array(gate["opening"]) + (2 * RAIL if outer else 0)
+            opening = outer_size if outer else gate["opening"]
             rectangle = corners(dict(gate, opening=opening))
             for face in (-1, 1):
-                vertices = rectangle + face * RAIL / 2 * normal
+                vertices = rectangle + face * thickness / 2 * normal
                 center, center_depth = project(vertices.mean(axis=0)[None], origin, axes)
                 if center_depth[0] <= .025:
                     continue

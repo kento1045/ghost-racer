@@ -82,7 +82,7 @@
     "laps": 3,
     "seconds": 30,
     "max_steps": 3000,
-    "steps": 4096,
+    "steps": 8192,
     "truth_steps": 2048,
     "rollout_steps": 2048,
     "batch_size": 64
@@ -90,7 +90,7 @@
   "evaluation": {
     "seed": 7,
     "laps": 3,
-    "episodes": 2,
+    "episodes": 5,
     "seconds": 30,
     "max_steps": 3000,
     "source": "mock",

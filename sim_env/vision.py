@@ -1,7 +1,7 @@
 """Optics shared by the Gazebo camera, projection and synthetic labels."""
 import numpy as np
 
-from sim_env.circuit import RAIL, gate_axes
+from sim_env.circuit import frame_boxes, frame_dimensions, gate_axes
 
 WIDTH, HEIGHT = 320, 240
 HFOV = np.deg2rad(100)
@@ -30,13 +30,8 @@ def corners(gate):
 def rail_boxes(gate):
     normal, left = gate_axes(gate)
     basis = np.column_stack((normal, left, [0.0, 0.0, 1.0]))
-    w, h = np.array(gate["opening"]) / 2
-    for sign in (-1, 1):
-        for offset, half in (
-            ([0, sign * (w + RAIL / 2), 0], [RAIL / 2, RAIL / 2, h + RAIL]),
-            ([0, 0, sign * (h + RAIL / 2)], [RAIL / 2, w, RAIL / 2]),
-        ):
-            yield gate["center"] + basis @ offset, basis, np.array(half)
+    for _, size, offset in frame_boxes(gate):
+        yield gate["center"] + basis @ offset, basis, np.array(size) / 2
 
 
 def opening_unoccluded(points, origin, course):
@@ -49,6 +44,7 @@ def opening_unoccluded(points, origin, course):
     rays = rays / np.maximum(distance[:, None], 1e-12)
     visible = distance > .025
     for gate in course["gates"]:
+        _, thickness = frame_dimensions(gate)
         for center, basis, half in rail_boxes(gate):
             direction = rays @ basis
             direction = np.where(abs(direction) < 1e-12, 1e-12, direction)
@@ -56,7 +52,7 @@ def opening_unoccluded(points, origin, course):
             a, b = (relative - half) / direction, (relative + half) / direction
             enter = np.maximum(.025, np.minimum(a, b).max(axis=1))
             leave = np.maximum(a, b).min(axis=1)
-            visible &= ~((leave >= enter) & (enter < distance - 2 * RAIL))
+            visible &= ~((leave >= enter) & (enter < distance - 2 * thickness))
     return bool(visible.all())
 
 

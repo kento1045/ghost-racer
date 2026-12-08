@@ -1,1 +1,2 @@
-このプロジェクトでは README.md と docs/architecture.md を更新しないでください。
+このプロジェクトでは README.md と docs/*.md 指示無しで更新しないでください。
+このプロジェクトでは必ずdocs/reference/2601.15222v1.pdfのロジックに沿って実装します。

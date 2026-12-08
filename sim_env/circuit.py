@@ -1,13 +1,16 @@
 """Course JSON uses metres in a local Gazebo ENU frame."""
 import json
+from copy import deepcopy
 from math import cos, dist, inf, isfinite, radians, sin
 from pathlib import Path
 
 import numpy as np
 
 DEFAULT_COURSE = Path(__file__).with_name("course.json")
+CIRCUIT_CONFIG = Path(__file__).with_name("circuit.json")
 RADIUS = 0.051
-RAIL = 0.065
+LEGACY_RAIL = 0.065
+SHAPE_KEYS = {"opening", "outer", "thickness"}
 
 
 def vector(v, length, low, high):
@@ -18,6 +21,25 @@ def vector(v, length, low, high):
     )
 
 
+def frame_dimensions(gate):
+    if "outer" in gate:
+        return gate["outer"], gate["thickness"]
+    return [v + 2 * LEGACY_RAIL for v in gate["opening"]], LEGACY_RAIL
+
+
+def validate_shape(shape):
+    if (
+        not isinstance(shape, dict)
+        or set(shape) != SHAPE_KEYS
+        or not vector(shape["opening"], 2, 0.35, 2.5)
+        or not vector(shape["outer"], 2, 0, inf)
+        or any(o <= i for o, i in zip(shape["outer"], shape["opening"]))
+        or not vector([shape["thickness"]], 1, 0, inf)
+        or shape["thickness"] <= 0
+    ):
+        raise ValueError("ゲート形状は opening・outer・thickness をメートルで指定し、外寸は開口より大きく、厚みは正にしてください")
+
+
 def validate_layout(doc):
     if (
         not isinstance(doc, dict)
@@ -26,23 +48,40 @@ def validate_layout(doc):
         or doc["version"] != 1
     ):
         raise ValueError("コース JSON は version=1 と gates 配列を指定してください")
-    gates = doc["gates"]
-    if not isinstance(gates, list) or not 6 <= len(gates) <= 16:
+    placements = doc["gates"]
+    if not isinstance(placements, list) or not 6 <= len(placements) <= 16:
         raise ValueError("ゲート数は6〜16です")
-    for i, g in enumerate(gates):
+    gates = []
+    shared_shape = None
+    for i, placement in enumerate(placements):
+        if not isinstance(placement, dict) or set(placement) not in (
+            {"center", "yaw_deg"}, {"center", "yaw_deg", "opening"},
+            {"center", "yaw_deg"} | SHAPE_KEYS,
+        ):
+            raise ValueError(f"{i+1}番のゲート設定が不正です")
+        g = deepcopy(placement)
+        if "opening" not in g:
+            if shared_shape is None:
+                shared_shape = json.loads(CIRCUIT_CONFIG.read_text())
+                validate_shape(shared_shape)
+            g.update(deepcopy(shared_shape))
+        if "outer" in g:
+            validate_shape({key: g[key] for key in SHAPE_KEYS})
+        if not vector(g["opening"], 2, 0.35, 2.5):
+            raise ValueError(f"{i+1}番の開口寸法が範囲外です")
+        outer, _ = frame_dimensions(g)
         if (
-            not isinstance(g, dict)
-            or set(g) != {"center", "yaw_deg", "opening"}
-            or not vector(g["center"], 3, -inf, inf)
+            not vector(g["center"], 3, -inf, inf)
             or any(abs(v) > 20 for v in g["center"][:2])
             or not vector(g["opening"], 2, 0.35, 2.5)
             or not vector([g["yaw_deg"]], 1, -360, 360)
-            or g["center"][2] <= g["opening"][1] / 2 + 0.065
+            or g["center"][2] <= outer[1] / 2
         ):
             raise ValueError(f"{i+1}番の位置・向き・開口寸法が範囲外です。下枠は床より上に配置してください")
+        gates.append(g)
     if any(dist(g["center"][:2], gates[i - 1]["center"][:2]) < 0.40 for i, g in enumerate(gates)):
         raise ValueError("連続するゲートの水平間隔は0.4 m以上必要です")
-    return doc
+    return {"version": doc["version"], "gates": gates}
 
 
 def load_course(path=DEFAULT_COURSE):
@@ -50,19 +89,31 @@ def load_course(path=DEFAULT_COURSE):
 
 
 def bounds(course):
-    centers = np.array([gate["center"] for gate in course["gates"]])
-    ceiling = max(g["center"][2] + g["opening"][1] / 2 for g in course["gates"])
-    return np.array(
-        [
-            [*(centers[:, :2].min(axis=0) - 2.5), 0.0],
-            [*(centers[:, :2].max(axis=0) + 2.5), max(3.4, ceiling + 0.8)],
-        ]
-    )
+    lower, upper = [], []
+    for gate in course["gates"]:
+        center = np.array(gate["center"])
+        normal, left = gate_axes(gate)
+        (width, height), thickness = frame_dimensions(gate)
+        half_xy = (np.abs(normal[:2]) * thickness + np.abs(left[:2]) * width) / 2
+        margin = np.maximum(2.5, half_xy + 0.8)
+        lower.append([*(center[:2] - margin), 0.0])
+        upper.append([*(center[:2] + margin), max(3.4, center[2] + height / 2 + 0.8)])
+    return np.array([np.min(lower, axis=0), np.max(upper, axis=0)])
 
 
 def gate_axes(gate):
     yaw = radians(gate["yaw_deg"])
     return np.array([cos(yaw), sin(yaw), 0.0]), np.array([-sin(yaw), cos(yaw), 0.0])
+
+
+def frame_boxes(gate):
+    """Yield name, size and centre in the gate's forward/left/up frame."""
+    w, h = gate["opening"]
+    (outer_w, outer_h), thickness = frame_dimensions(gate)
+    side, bar = (outer_w - w) / 2, (outer_h - h) / 2
+    for sign in (-1, 1):
+        yield f"post_{sign}", (thickness, side, outer_h), (0, sign * (w + side) / 2, 0)
+        yield f"bar_{sign}", (thickness, w, bar), (0, 0, sign * (h + bar) / 2)
 
 
 def launch(course, rng):
@@ -107,12 +158,9 @@ def touches_gate(positions, gate):
     """Check the vehicle sphere against the four rail boxes at each physics tick."""
     normal, left = gate_axes(gate)
     offset = np.asarray(positions) - gate["center"]
-    depth = np.maximum(0.0, np.abs(offset @ normal) - RAIL / 2)
-    y, z = np.abs(offset @ left), np.abs(offset[..., 2])
-    w, h = np.array(gate["opening"]) / 2
-    side = (
-        np.maximum(0.0, np.abs(y - w - RAIL / 2) - RAIL / 2) ** 2
-        + np.maximum(0.0, z - h - RAIL) ** 2
-    )
-    bar = np.maximum(0.0, np.abs(z - h - RAIL / 2) - RAIL / 2) ** 2 + np.maximum(0.0, y - w) ** 2
-    return bool(np.any(depth**2 + np.minimum(side, bar) <= RADIUS**2))
+    local = np.stack((offset @ normal, offset @ left, offset[..., 2]), axis=-1)
+    for _, size, center in frame_boxes(gate):
+        distance = np.maximum(0.0, np.abs(local - center) - np.array(size) / 2)
+        if np.any(np.sum(distance**2, axis=-1) <= RADIUS**2):
+            return True
+    return False

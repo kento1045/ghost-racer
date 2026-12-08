@@ -118,6 +118,24 @@ def test_partial_gate_edges_correct_pose_and_replay_delayed_measurements():
     assert np.linalg.eigvalsh(first.covariance).min() > -1e-12
 
 
+def test_edge_matching_uses_configured_outer_size_and_thickness():
+    gate = dict(center=[1.7, 0, .8], yaw_deg=0, opening=[1, 1],
+                outer=[1.4, 1.3], thickness=.02)
+    course = {"gates": [gate]}
+    state = EKFState(
+        position=np.array([0., 0., -.8]), orientation=np.array([2**-.5, 0., 0., 2**-.5]),
+        is_valid=True,
+    )
+    mask, _ = teacher(course, state, 40, np.zeros(HEIGHT, dtype=int))
+    measurement = match_gate_lines(mask.astype(np.uint8) * 255, course, state, 40)
+    assert measurement is not None
+    points = measurement["points"]
+    # NED east is the gate's ENU forward axis; edges lie on its two faces.
+    np.testing.assert_allclose(np.abs(points[:, 1] - 1.7), .01)
+    assert np.any(np.isclose(np.abs(points[:, 0]), .7))
+    assert np.any(np.isclose(np.abs(points[:, 2] + .8), .65))
+
+
 def test_runtime_partial_gates_keep_camera_imu_estimate_valid():
     import os
     import pytest

@@ -3,7 +3,7 @@ from math import radians
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
-from sim_env.circuit import RAIL, bounds
+from sim_env.circuit import bounds, frame_boxes
 
 from sim_env.vision import GATE_RGB, HEIGHT, HFOV, OFFSET, WIDTH
 
@@ -82,19 +82,11 @@ def build_world(course, rng, randomize, airframe=None, camera=False):
         )
     box(room, "ceiling", (length, width, 0.1), (cx, cy, ceiling + 0.05), "0.5 0.5 0.5 1")
     for index, gate in enumerate(course["gates"]):
-        w, h = gate["opening"]
         link = static_link(
             world, f"gate_{index}", (*gate["center"], 0, 0, radians(gate["yaw_deg"]))
         )
-        for sign in (-1, 1):
-            box(
-                link,
-                f"post_{sign}",
-                (RAIL, RAIL, h + 2 * RAIL),
-                (0, sign * (w + RAIL) / 2, 0),
-                GATE_COLOR,
-            )
-            box(link, f"bar_{sign}", (RAIL, w, RAIL), (0, 0, sign * (h + RAIL) / 2), GATE_COLOR)
+        for name, size, center in frame_boxes(gate):
+            box(link, name, size, center, GATE_COLOR)
 
     model = ET.parse(ROOT / "models/whoop/model.sdf").getroot().find("model")
     tilt = radians((airframe or {}).get("camera_tilt_deg", 0.0))

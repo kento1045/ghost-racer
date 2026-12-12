@@ -1,0 +1,38 @@
+{
+    "camera_tilt_deg": 40,
+    "mass": 0.025,
+    "max_thrust": 1.45,
+    "gravity": 9.80665,
+    "expo": {
+        "roll": 0.05,
+        "pitch": 0.05,
+        "yaw": 0.04
+    },
+    "max_rate": {
+        "roll": 520.0,
+        "pitch": 420.0,
+        "yaw": 400.0
+    },
+    "rate_time_constant": {
+        "roll": 0.004,
+        "pitch": 0.004,
+        "yaw": 0.004
+    },
+    "thrust_time_constant": 0.004,
+    "physics": {
+        "max_step_s": 0.01,
+        "throttle_exponent": 1.5,
+        "max_angular_acceleration_deg_s2": {
+            "roll": 9000.0,
+            "pitch": 9000.0,
+            "yaw": 4500.0
+        },
+        "min_rate_authority": 0.2,
+        "linear_drag_kg_s": [0.004, 0.004, 0.008],
+        "quadratic_drag_kg_m": [0.0009, 0.0009, 0.0014],
+        "axial_thrust_gain": 0.08,
+        "lateral_thrust_gain": 0.05,
+        "thrust_speed_scale_m_s": 4.0,
+        "floor_friction_coefficient": 0.45
+    }
+}

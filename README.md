@@ -24,5 +24,14 @@ make start
 操作画面にアクセスする
 [http://127.0.0.1:8766/](http://127.0.0.1:8766/) 
 
+
+manual-simを起動する。
+```sh
+cd /Users/kento/Documents/projects/ghost-racer
+.venv/bin/python web/drone_manual_sim/web_app.py
+```
+manual-simにアクセルする。
+[http://127.0.0.1:8767/](http://127.0.0.1:8767/) 
+
 ## 仕様書
 [技術仕様書](docs/)

@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 
 from learning.config import RunConfig, TrainingConfig, Parameters, evaluation_config, load_config, parameters_dict, parse_config, parse_parameters, save_config
 from ghost_racer.main import execute_simulation
-from learning.train import run_training
+from train import run_training
 from learning.evaluate import evaluate
 from sim_env.client import ROOT
 from sim_env.circuit import load_course

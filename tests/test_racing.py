@@ -29,7 +29,7 @@ from sim_env.sitl import EpisodeNoise, MOTORS, channels
 class TrainingTests(unittest.TestCase):
     def test_ppo_starts_without_synthetic_observations(self):
         from learning.config import TrainingConfig
-        from learning.train import train
+        from train import train
 
         config = TrainingConfig(steps=128, rollout_steps=128)
         with patch("learning.train.make_training_env") as make_env, \
@@ -324,7 +324,7 @@ class RaceTests(unittest.TestCase):
 
     def test_cli_and_web_share_training_entry_point(self):
         from learning.__main__ import main
-        from learning.train import run_training
+        from train import run_training
         from web.jobs import Jobs
 
         from learning.config import TrainingConfig, save_config

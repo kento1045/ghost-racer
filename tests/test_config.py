@@ -119,7 +119,7 @@ def test_web_evaluation_uses_evaluation_section(tmp_path):
 
 def test_each_environment_receives_its_phase_limits(tmp_path):
     from learning.evaluate import evaluate
-    from learning.train import make_race_env
+    from train import make_race_env
 
     config = parse_config({"training": {"laps": 2}, "evaluation": {"laps": 3}})
     actor = tmp_path / "actor.pt"
@@ -140,7 +140,7 @@ def test_each_environment_receives_its_phase_limits(tmp_path):
 
 
 def test_simulation_and_training_share_profile_delays(tmp_path):
-    from learning.train import make_race_env
+    from train import make_race_env
     from web.jobs import run_simulation
 
     jobs = Jobs(tmp_path / "runs")

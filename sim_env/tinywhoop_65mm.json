@@ -1,8 +1,12 @@
 {
-    "model_name": "tinywhoop_65mm",
+    "model_name": "tinywhoop_65mm_curriculum",
     "TrainConfig": {
-        "total_timesteps": 100000000,
-        "lambda_perc": 0.01
+        "total_timesteps": 1000000,
+        "lambda_perc": 0.01,
+        "gate_bonus": 10.0,
+        "takeoff_grace_s": 2.0,
+        "first_gate_curriculum": true,
+        "promotion_pass_rate": 0.8
     },
     "PPOConfig": {
         "activation_fn": "tanh",
@@ -10,10 +14,10 @@
         "vf": [256, 256, 256],
         "log_std_init": 0,
         "n_steps": 2000,
-        "batch_size": 5000,
+        "batch_size": 250,
         "n_epochs": 10,
         "gamma": 0.999,
-        "ent_coef": 0.0
+        "ent_coef": 0.001
     },
     "camera_tilt_deg": 40,
     "mass": 0.025,

@@ -288,6 +288,7 @@ class RaceEnv(gym.Env):
     """PPO gate race. Course poses are in ENU, local axes are forward/left/up."""
 
     time_limit = 30.
+    takeoff_height = 0.10
 
     def __init__(self, model_path, course_path, *, lambda_perc=0.0):
         from ghost_racer.model import ACTION_LOW, ACTION_HIGH, OBSERVATION_SIZE
@@ -295,6 +296,13 @@ class RaceEnv(gym.Env):
 
         with open(course_path, encoding="utf-8") as stream:
             course = json.load(stream)
+        with open(model_path, encoding="utf-8") as stream:
+            training = json.load(stream).get("TrainConfig", {})
+        self.gate_bonus = float(training.get("gate_bonus", 1.0))
+        self.takeoff_grace = training.get("takeoff_grace_s")
+        if self.takeoff_grace is not None:
+            self.takeoff_grace = DroneSimulator._positive_number(self.takeoff_grace, "takeoff_grace_s")
+        self.practice_first_gate = training.get("first_gate_curriculum", False)
         self.simulator = DroneSimulator(model_path)
         self.lambda_perc = float(lambda_perc)
         if not np.isfinite(self.lambda_perc) or self.lambda_perc < 0:
@@ -366,6 +374,18 @@ class RaceEnv(gym.Env):
         following = (self.target + 1) % len(self.gates)
         return observation(state, self.gates[self.target], self.gates[following], self.previous_action)
 
+    def practice_start(self, rng):
+        forward, left, up = self.rotations[0].T
+        for _ in range(1000):
+            pos = (self.centers[0] - forward * rng.uniform(0.35, 0.75)
+                   + left * rng.uniform(-0.12, 0.12) + up * rng.uniform(-0.10, 0.10))
+            if (pos[2] >= self.takeoff_height and np.all(pos >= self.arena_min)
+                    and np.all(pos <= self.arena_max) and not self._hits_frame(pos, pos)):
+                yaw = np.arctan2(forward[1], forward[0]) + rng.uniform(-0.25, 0.25)
+                return dict(position=pos, velocity=forward * rng.uniform(0.3, 0.7),
+                            quaternion=[np.cos(yaw/2), 0, 0, np.sin(yaw/2)])
+        raise ValueError("No valid airborne practice start near the first gate")
+
     def reset(self, *, seed=None, options=None):
         """Pass initial_state (DroneSimulator.reset kwargs) and target for evaluation."""
         super().reset(seed=seed)
@@ -375,6 +395,8 @@ class RaceEnv(gym.Env):
             raise ValueError("Invalid target gate index")
         if "initial_state" in options:
             self.simulator.reset(**options["initial_state"])
+        elif self.practice_first_gate and self.target == 0:
+            self.simulator.reset(**self.practice_start(self.np_random))
         else:
             rng = self.np_random
             normal = self.rotations[self.target, :, 0]
@@ -404,6 +426,8 @@ class RaceEnv(gym.Env):
                 rates = rng.uniform(-0.1, 0.1, 3)
             self.simulator.reset(position=pos, velocity=velocity, angular_velocity=rates,
                                  quaternion=[np.cos(yaw/2), 0, 0, np.sin(yaw/2)])
+        self.ground_start = self.simulator.get_position()[2] == 0.
+        self.took_off = False
         self.previous_action = np.array([0, 0, 0, -1], dtype=np.float32)
         return self._observation(), {}
 
@@ -463,6 +487,13 @@ class RaceEnv(gym.Env):
             reason = "ground_collision"
         elif np.any(end < self.arena_min) or np.any(end > self.arena_max):
             reason = "out_of_bounds"
+        if self.ground_start and end[2] >= self.takeoff_height:
+            self.took_off = True
+        if reason is None and self.takeoff_grace is not None and sim.get_time() >= self.takeoff_grace:
+            if self.ground_start and not self.took_off:
+                reason = "takeoff_failure"
+            elif end[2] <= 0:
+                reason = "ground_collision"
         terminated = reason is not None
         gate_distance = None
         camera_penalty = 0.
@@ -471,7 +502,7 @@ class RaceEnv(gym.Env):
             passed = False
         elif passed:
             gate_distance = float(np.linalg.norm(after))
-            reward = 1. - gate_distance / self.opening_half[0]
+            reward = self.gate_bonus - gate_distance / self.opening_half[0]
             self.target = (self.target + 1) % len(self.gates)
         else:
             progress = np.linalg.norm(before) - np.linalg.norm(after)

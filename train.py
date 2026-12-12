@@ -80,6 +80,7 @@ tensorboard_dir = log_dir if find_spec("tensorboard") else None
 model = PPO(
     "MlpPolicy",
     env,
+    device="cpu",
     policy_kwargs=dict(
         activation_fn=ppo_config["activation_fn"],
         net_arch=dict(pi=ppo_config["pi"], vf=ppo_config["vf"]),
@@ -97,7 +98,7 @@ model = PPO(
 if pretrained_path:
     print("Loading pretrained model from", pretrained_path)
     try:
-        pretrained = PPO.load(pretrained_path)
+        pretrained = PPO.load(pretrained_path, device="cpu")
     except Exception as e:
         print(f"WARNING: could not load pretrained_model '{pretrained_path}': {e}")
         response = input("Train from scratch instead? (y/n): ")
@@ -109,6 +110,7 @@ if pretrained_path:
         model = PPO(
             "MlpPolicy",
             env,
+            device="cpu",
             policy_kwargs=pretrained.policy_kwargs,
             verbose=0,
             tensorboard_log=tensorboard_dir,

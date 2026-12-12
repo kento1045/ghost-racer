@@ -73,6 +73,7 @@ if os.path.exists(train_folder) or os.path.exists(log_folder):
     shutil.rmtree(log_folder, ignore_errors=True)
 
 os.makedirs(train_folder)
+os.makedirs(log_folder)
 shutil.copy(args.options_path, os.path.join(train_folder, 'options.json'))
 
 shutil.copy(args.course_path, os.path.join(train_folder, 'course.json'))
@@ -123,8 +124,14 @@ if pretrained_path:
         )
         model.policy.load_state_dict(pretrained.policy.state_dict())
 
-print("Logging to", log_dir)
-print("Saving models to", models_dir)
+def log_progress(message):
+    print(message, flush=True)
+    with open(os.path.join(log_folder, "training.log"), "a", encoding="utf-8") as stream:
+        print(message, file=stream)
+
+
+log_progress(f"Logging to {log_folder}")
+log_progress(f"Saving models to {train_folder}")
 
 
 def train(model, log_name, n):
@@ -141,21 +148,26 @@ def train(model, log_name, n):
         model.save(models_dir + '/' + log_name + '/' + str(time_steps))
         if env.practice_first_gate:
             rate = practice_pass_rate(eval_env, model)
-            print(f"Airborne first-gate pass rate: {rate:.0%}")
+            log_progress(f"Airborne first-gate pass rate: {rate:.0%}")
             if rate >= promotion_rate:
                 env.practice_first_gate = False
-                print("Switching to mixed ground and airborne starts at the next reset.")
+                log_progress("Switching to mixed ground and airborne starts at the next reset.")
 
         summary = summarize([fly(eval_env, model, seed) for seed in EVALUATION_SEEDS])
         elapsed_s = time.monotonic() - started_at
         minutes, seconds = divmod(int(elapsed_s), 60)
         hours, minutes = divmod(minutes, 60)
-        with open(os.path.join(train_folder, "ground_evaluations.jsonl"), "a") as stream:
-            record = dict(step=time_steps, elapsed_s=elapsed_s, summary=summary)
-            stream.write(json.dumps(record, allow_nan=False) + "\n")
-        print(f"[{hours:02d}:{minutes:02d}:{seconds:02d}] Ground evaluation: takeoff={summary['takeoff_rate']:.0%}, "
-              f"first gate={summary['first_gate_rate']:.0%}, mean gates={summary['mean_gates']:.2f}")
-        print('Model saved at', models_dir + '/' + log_name + '/' + str(time_steps))
+        record = dict(step=time_steps, elapsed_s=elapsed_s, summary=summary)
+        line = json.dumps(record, allow_nan=False) + "\n"
+        # best_model.py also reads the evaluation history from the model directory.
+        for folder in (log_folder, train_folder):
+            with open(os.path.join(folder, "ground_evaluations.jsonl"), "a") as stream:
+                stream.write(line)
+        log_progress(
+            f"[{hours:02d}:{minutes:02d}:{seconds:02d}] Ground evaluation: takeoff={summary['takeoff_rate']:.0%}, "
+            f"first gate={summary['first_gate_rate']:.0%}, mean gates={summary['mean_gates']:.2f}"
+        )
+        log_progress(f"Model saved at {os.path.join(train_folder, str(time_steps))}")
 
 
 try:

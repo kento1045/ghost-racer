@@ -1,14 +1,11 @@
-"""4入力のドローンシミュレーター。"""
-
 import json
 import os
 
+import gymnasium as gym
 import numpy as np
 
 
 class DroneSimulator:
-    """Fixed-step simulation with body-to-world quaternion (w, x, y, z)."""
-
     def __init__(self, model_path, update_hz=100.0):
         """Load model parameters from JSON and initialize a fixed timestep."""
         # 更新周波数 [Hz]
@@ -120,12 +117,26 @@ class DroneSimulator:
             raise ValueError(f"{name} must be between 0 and 1")
         return float(value)
 
-    def reset(self):
-        """Reset the vehicle state and control input."""
-        self._position = np.zeros(3)
-        self._velocity = np.zeros(3)
-        self._quaternion = np.array([1.0, 0.0, 0.0, 0.0])
-        self._angular_velocity = np.zeros(3)
+    def reset(self, *, position=(0, 0, 0), velocity=(0, 0, 0),
+              quaternion=(1, 0, 0, 0), angular_velocity=(0, 0, 0)):
+        """Set world position/velocity, body-to-world attitude and FLU body rates."""
+        def vector(values, size):
+            array = np.array(values, dtype=float, copy=True)
+            if array.shape != (size,) or not np.isfinite(array).all():
+                raise ValueError(f"Expected {size} finite state components")
+            return array
+
+        pos = vector(position, 3)
+        vel = vector(velocity, 3)
+        rates = vector(angular_velocity, 3)
+        q = vector(quaternion, 4)
+        norm = np.linalg.norm(q)
+        if not np.isfinite(norm) or norm == 0:
+            raise ValueError("Expected a nonzero orientation quaternion")
+        self._position, self._velocity = pos, vel
+        self._quaternion, self._angular_velocity = q / norm, rates
+        self.ground_contact_speed = 0.0
+        self.body_accel_z = 0.0
         self._thrust = 0.0
         self._control = np.zeros(4)
         self._step_count = 0
@@ -155,6 +166,7 @@ class DroneSimulator:
 
     def update(self):
         """Advance simulation time by one fixed step, without waiting."""
+        self.ground_contact_speed = 0.0
         # Bound the integration step for the explicitly evaluated drag/contact.
         substeps = max(1, int(np.ceil(self.dt / self._max_step)))
         dt = self.dt / substeps
@@ -207,6 +219,8 @@ class DroneSimulator:
         # Integrate translation under the force evaluated at this step.
         self._position += self._velocity * dt + 0.5 * acceleration * dt**2
         self._velocity += acceleration * dt
+        if self._position[2] <= 0:
+            self.ground_contact_speed = max(self.ground_contact_speed, np.linalg.norm(self._velocity))
         if self._floor_friction is not None:
             self._apply_floor()
 
@@ -229,6 +243,8 @@ class DroneSimulator:
             + self._lateral_thrust_gain * lateral_flow**2
         )
         drag[2] += self._thrust * thrust_factor
+        # Body-Z specific force from thrust and drag (m/s²), before floor contact.
+        self.body_accel_z = float(drag[2] / self.mass)
         return rotation @ drag
 
     def _apply_floor(self):
@@ -266,6 +282,207 @@ class DroneSimulator:
     def get_angular_velocity(self):
         """Return a copy of body angular velocity in rad/s (FLU)."""
         return self._angular_velocity.copy()
+
+
+class RaceEnv(gym.Env):
+    """PPO gate race. Course poses are in ENU, local axes are forward/left/up."""
+
+    time_limit = 30.
+
+    def __init__(self, model_path, course_path, *, lambda_perc=0.0):
+        from ghost_racer.model import ACTION_LOW, ACTION_HIGH, OBSERVATION_SIZE
+        from ghost_racer.pose_estimation.ekf import Gate, _rot
+
+        with open(course_path, encoding="utf-8") as stream:
+            course = json.load(stream)
+        self.simulator = DroneSimulator(model_path)
+        self.lambda_perc = float(lambda_perc)
+        if not np.isfinite(self.lambda_perc) or self.lambda_perc < 0:
+            raise ValueError("lambda_perc must be finite and nonnegative")
+        tilt = np.deg2rad(self.simulator.camera_tilt_deg)
+        self.camera_axis = np.array([np.cos(tilt), 0., np.sin(tilt)])
+        self.action_space = gym.spaces.Box(ACTION_LOW, ACTION_HIGH, dtype=np.float32)
+        self.observation_space = gym.spaces.Box(-np.inf, np.inf, (OBSERVATION_SIZE,), np.float32)
+        self.arena_min = np.array(course["arena"]["min"], dtype=float)
+        self.arena_max = np.array(course["arena"]["max"], dtype=float)
+        size = course["gate_size"]
+        self.opening_half = np.array(size["opening"], dtype=float) / 2
+        width, height = self.opening_half
+        outer_width, outer_height = np.array(size["outer"], dtype=float) / 2
+        depth = size["depth"] / 2
+        if not (0 < width < outer_width and 0 < height < outer_height and depth > 0):
+            raise ValueError("Invalid gate dimensions")
+        # Four solid rails in gate-local coordinates, shared by all gates.
+        self.rail_min = np.array([[-depth, -outer_width, -outer_height],
+                                  [-depth, width, -outer_height],
+                                  [-depth, -width, -outer_height],
+                                  [-depth, -width, height]])
+        self.rail_max = np.array([[depth, -width, outer_height],
+                                  [depth, outer_width, outer_height],
+                                  [depth, width, -height],
+                                  [depth, width, outer_height]])
+        self.gates = []
+        rotations = []
+        self.centers = np.array([g["center"] for g in course["gates"]], dtype=float)
+        if not len(self.centers):
+            raise ValueError("A course requires at least one gate")
+        for center, gate in zip(self.centers, course["gates"]):
+            # Intrinsic yaw, pitch (positive up), roll (right-handed about +X).
+            yaw, pitch, roll = np.deg2rad([gate["yaw_deg"], gate["pitch_deg"], gate["roll_deg"]]) / 2
+            q_yaw = [np.cos(yaw), 0, 0, np.sin(yaw)]
+            q_pitch = [np.cos(pitch), 0, -np.sin(pitch), 0]
+            q_roll = [np.cos(roll), np.sin(roll), 0, 0]
+            q = DroneSimulator._multiply_quaternions(q_yaw, q_pitch)
+            q = DroneSimulator._multiply_quaternions(q, q_roll)
+            rotations.append(_rot(q))
+            self.gates.append(Gate(self._ned(center), self._ned_attitude(q)))
+        self.rotations = np.array(rotations)
+
+    def gate_corners(self, index):
+        """Inner opening corners in ENU, TL/TR/BR/BL as seen from the front."""
+        w, h = self.opening_half
+        local = np.array([[0, w, h], [0, -w, h], [0, -w, -h], [0, w, -h]])
+        return self.centers[index] + local @ self.rotations[index].T
+
+    @staticmethod
+    def _ned_attitude(q):
+        """Convert ENU/FLU attitude to NED/FRD."""
+        w, x, y, z = q
+        return np.array([w + z, x + y, x - y, w - z]) / np.sqrt(2)
+
+    @staticmethod
+    def _ned(enu):
+        return np.array([enu[1], enu[0], -enu[2]])
+
+    def _observation(self):
+        from ghost_racer.model import observation
+        from ghost_racer.pose_estimation.ekf import EKFState
+
+        sim = self.simulator
+        attitude = self._ned_attitude(sim.get_quaternion())
+        state = EKFState(position=self._ned(sim.get_position()),
+                         velocity=self._ned(sim.get_velocity()), orientation=attitude,
+                         angular_velocity=sim.get_angular_velocity() * [1, -1, -1])
+        following = (self.target + 1) % len(self.gates)
+        return observation(state, self.gates[self.target], self.gates[following], self.previous_action)
+
+    def reset(self, *, seed=None, options=None):
+        """Pass initial_state (DroneSimulator.reset kwargs) and target for evaluation."""
+        super().reset(seed=seed)
+        options = options or {}
+        self.target = options.get("target", 0)
+        if not isinstance(self.target, (int, np.integer)) or not 0 <= self.target < len(self.gates):
+            raise ValueError("Invalid target gate index")
+        if "initial_state" in options:
+            self.simulator.reset(**options["initial_state"])
+        else:
+            rng = self.np_random
+            normal = self.rotations[self.target, :, 0]
+            launch = self.centers[self.target] - normal * rng.uniform(0.7, 1.3)
+            launch += self.rotations[self.target, :, 1] * rng.uniform(-0.3, 0.3)
+            launch[2] = 0.
+            if (rng.random() < 0.5 and (launch - self.centers[self.target]) @ normal < 0
+                    and np.all(launch >= self.arena_min) and np.all(launch <= self.arena_max)
+                    and not self._hits_frame(launch, launch)):
+                pos = launch
+                yaw = np.arctan2(normal[1], normal[0]) + rng.uniform(-np.pi/4, np.pi/4)
+                velocity = rates = np.zeros(3)
+            else:
+                for _ in range(1000):
+                    pos = rng.uniform(self.arena_min, self.arena_max)
+                    if not self._hits_frame(pos, pos):
+                        break
+                else:
+                    raise ValueError("Could not find an open launch position in the arena")
+                if "target" not in options:
+                    delta = self.centers - pos
+                    ahead = np.sum(delta * self.rotations[:, :, 0], axis=1) > 0
+                    distances = np.linalg.norm(delta, axis=1)
+                    self.target = int(np.argmin(np.where(ahead, distances, np.inf) if ahead.any() else distances))
+                yaw = rng.uniform(-np.pi, np.pi)
+                velocity = rng.uniform(-0.5, 0.5, 3)
+                rates = rng.uniform(-0.1, 0.1, 3)
+            self.simulator.reset(position=pos, velocity=velocity, angular_velocity=rates,
+                                 quaternion=[np.cos(yaw/2), 0, 0, np.sin(yaw/2)])
+        self.previous_action = np.array([0, 0, 0, -1], dtype=np.float32)
+        return self._observation(), {}
+
+    def _hits_frame(self, start, end):
+        """Clip the swept point segment against each solid rail's three slabs."""
+        world_to_gate = self.rotations.transpose(0, 2, 1)
+        # Each (gate, 1, xyz) segment is tested against all four local rail boxes.
+        origin = np.einsum("gij,gj->gi", world_to_gate, start - self.centers)[:, None, :]
+        delta = (world_to_gate @ (end - start))[:, None, :]
+        moving = delta != 0
+        divisor = np.where(moving, delta, 1.)
+        a = (self.rail_min - origin) / divisor
+        b = (self.rail_max - origin) / divisor
+        enter = np.maximum(np.where(moving, np.minimum(a, b), -np.inf).max(axis=-1), 0.)
+        leave = np.minimum(np.where(moving, np.maximum(a, b), np.inf).min(axis=-1), 1.)
+        outside = (~moving & ((origin < self.rail_min) | (origin > self.rail_max))).any(axis=-1)
+        return bool(np.any(~outside & (enter <= leave)))
+
+    def _camera_penalty(self, position):
+        from ghost_racer.pose_estimation.ekf import _rot
+
+        direction = self.centers[self.target] - position
+        distance = np.linalg.norm(direction)
+        if self.lambda_perc == 0 or distance == 0:
+            return 0.
+        optical_axis = _rot(self.simulator.get_quaternion()) @ self.camera_axis
+        cosine = np.clip(optical_axis @ direction / distance, -1., 1.)
+        if cosine >= 0.5 - 1e-14:  # within 60 degrees, including its boundary
+            return 0.
+        return self.lambda_perc * np.arccos(cosine)
+
+    def step(self, action):
+        action = np.asarray(action)
+        if (action.shape != (4,) or not np.isfinite(action).all()
+                or np.any(action < -1) or np.any(action > 1)):
+            raise ValueError("Expected four finite stick commands in [-1, 1]")
+        sim = self.simulator
+        start = sim.get_position()
+        self.previous_action = action.astype(np.float32)
+        sim.set_control(*(1500 + 500 * self.previous_action))
+        sim.update()
+        end = sim.get_position()
+
+        center = self.centers[self.target]
+        world_to_gate = self.rotations[self.target].T
+        before = world_to_gate @ (start - center)
+        after = world_to_gate @ (end - center)
+        passed = False
+        if before[0] < 0 <= after[0]:
+            fraction = -before[0] / (after[0] - before[0])
+            crossing = before[1:] + fraction * (after[1:] - before[1:])
+            passed = bool(np.all(np.abs(crossing) < self.opening_half))
+        reason = None
+        if self._hits_frame(start, end):
+            reason = "gate_collision"
+        elif sim.ground_contact_speed > 2.:
+            reason = "ground_collision"
+        elif np.any(end < self.arena_min) or np.any(end > self.arena_max):
+            reason = "out_of_bounds"
+        terminated = reason is not None
+        gate_distance = None
+        camera_penalty = 0.
+        if terminated:
+            reward = -10.
+            passed = False
+        elif passed:
+            gate_distance = float(np.linalg.norm(after))
+            reward = 1. - gate_distance / self.opening_half[0]
+            self.target = (self.target + 1) % len(self.gates)
+        else:
+            progress = np.linalg.norm(before) - np.linalg.norm(after)
+            camera_penalty = self._camera_penalty(end)
+            reward = (min(progress, 99. * sim.dt)
+                      - 0.001 * np.linalg.norm(sim.get_angular_velocity())
+                      - camera_penalty)
+        truncated = sim.get_time() >= self.time_limit and not terminated
+        info = {"gate_passed": passed, "camera_penalty": float(camera_penalty),
+                "gate_distance": gate_distance, "reason": "time_limit" if truncated else reason}
+        return self._observation(), float(reward), terminated, truncated, info
 
 
 if __name__ == "__main__":

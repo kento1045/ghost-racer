@@ -1,25 +1,28 @@
 # Ghost Racer
 
-Gazebo と Betaflight SITL の ACRO モードで、ゲートを順に通過する PPO 方策を学習します。学習と評価の入口は `learning/train.py` です。
-
 ## 実行
+学習を実行する。
+```sh
+.venv/bin/python train.py sim_env/tinywhoop_65mm.json sim_env/hairpin.json
+```
+
+最も良いモデルを選出する。
+```sh
+.venv/bin/python best_model.py models/tinywhoop_65mm
+```
+
+モデルを評価する。
+```sh
+.venv/bin/python evaluate_checkpoint.py models/tinywhoop_65mm/20000.zip
+```
+
 web 起動する。
 ```sh
 make start
 ```
 
-学習を実行する。
-```sh
-make train ARGS="--config configs/hairpin.json"
-```
-
 操作画面にアクセスする
 [http://127.0.0.1:8766/](http://127.0.0.1:8766/) 
-
-シミュレーションを実行する
-```
-make sim ARGS="--actor runs/model/hash/actor.pt"
-```
 
 ## 仕様書
 [技術仕様書](docs/)

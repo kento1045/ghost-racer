@@ -1,16 +1,17 @@
 import argparse
+from importlib.util import find_spec
 import json
 import os
 import shutil
 
 import torch
 from stable_baselines3 import PPO
-from stable_baselines3.common.vec_env import VecMonitor
 
-from sim_env.simulator import DroneSimulator
+from sim_env.simulator import RaceEnv
 
 parser = argparse.ArgumentParser()
-parser.add_argument('options_path', nargs='?', default='options.json')
+parser.add_argument('options_path', help='Vehicle and PPO configuration JSON')
+parser.add_argument('course_path', help='Ordered gate course JSON')
 args = parser.parse_args()
 
 print("Training with option:", args.options_path)
@@ -31,7 +32,7 @@ ppo_config = {
     "vf": [256, 256, 256],
     "log_std_init": 0,
     "n_steps": 2000,
-    "batch_size": 5000,
+    "batch_size": 250,
     "n_epochs": 10,
     "gamma": 0.999,
     "ent_coef": 0,
@@ -44,6 +45,9 @@ act = ppo_config["activation_fn"].lower()
 if act not in activation_map:
     raise ValueError(f"Unsupported activation function: {ppo_config['activation_fn']}. Please use 'relu' or 'tanh'.")
 ppo_config["activation_fn"] = activation_map[act]
+
+env = RaceEnv(args.options_path, args.course_path,
+              lambda_perc=params_config.get("TrainConfig", {}).get("lambda_perc", 0.0))
 
 models_dir = 'models/'
 log_dir = 'logs/'
@@ -64,19 +68,19 @@ if os.path.exists(train_folder) or os.path.exists(log_folder):
 os.makedirs(train_folder)
 shutil.copy(args.options_path, os.path.join(train_folder, 'options.json'))
 
-env = DroneSimulator()
-env = VecMonitor(env)
+shutil.copy(args.course_path, os.path.join(train_folder, 'course.json'))
+tensorboard_dir = log_dir if find_spec("tensorboard") else None
 
 model = PPO(
     "MlpPolicy",
     env,
     policy_kwargs=dict(
         activation_fn=ppo_config["activation_fn"],
-        net_arch=[dict(pi=ppo_config["pi"], vf=ppo_config["vf"])],
+        net_arch=dict(pi=ppo_config["pi"], vf=ppo_config["vf"]),
         log_std_init=ppo_config["log_std_init"],
     ),
     verbose=0,
-    tensorboard_log=log_dir,
+    tensorboard_log=tensorboard_dir,
     n_steps=ppo_config["n_steps"],
     batch_size=ppo_config["batch_size"],
     n_epochs=ppo_config["n_epochs"],
@@ -101,7 +105,7 @@ if pretrained_path:
             env,
             policy_kwargs=pretrained.policy_kwargs,
             verbose=0,
-            tensorboard_log=log_dir,
+            tensorboard_log=tensorboard_dir,
             n_steps=ppo_config["n_steps"],
             batch_size=ppo_config["batch_size"],
             n_epochs=ppo_config["n_epochs"],
@@ -114,12 +118,12 @@ print("Logging to", log_dir)
 print("Saving models to", models_dir)
 
 
-def train(model, log_name, n=int(1e10)):
+def train(model, log_name, n):
     # save every 10 policy rollouts
-    TIMESTEPS = model.n_steps * env.num_envs * 10
+    save_interval = model.n_steps * 10
     while model.num_timesteps < n:
         model.learn(
-            total_timesteps=TIMESTEPS,
+            total_timesteps=min(save_interval, n - model.num_timesteps),
             reset_num_timesteps=False,
             tb_log_name=log_name,
         )
@@ -128,4 +132,7 @@ def train(model, log_name, n=int(1e10)):
         print('Model saved at', models_dir + '/' + log_name + '/' + str(time_steps))
 
 
-train(model, name)
+try:
+    train(model, name, params_config.get("TrainConfig", {}).get("total_timesteps", 10**10))
+finally:
+    env.close()

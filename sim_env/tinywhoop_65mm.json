@@ -1,4 +1,20 @@
 {
+    "model_name": "tinywhoop_65mm",
+    "TrainConfig": {
+        "total_timesteps": 100000000,
+        "lambda_perc": 0.01
+    },
+    "PPOConfig": {
+        "activation_fn": "tanh",
+        "pi": [64, 64, 64],
+        "vf": [256, 256, 256],
+        "log_std_init": 0,
+        "n_steps": 2000,
+        "batch_size": 5000,
+        "n_epochs": 10,
+        "gamma": 0.999,
+        "ent_coef": 0.0
+    },
     "camera_tilt_deg": 40,
     "mass": 0.025,
     "max_thrust": 1.45,

@@ -3,6 +3,7 @@ from importlib.util import find_spec
 import json
 import os
 import shutil
+import time
 
 import torch
 from stable_baselines3 import PPO
@@ -127,6 +128,7 @@ print("Saving models to", models_dir)
 
 
 def train(model, log_name, n):
+    started_at = time.monotonic()
     # save every 10 policy rollouts
     save_interval = model.n_steps * 10
     while model.num_timesteps < n:
@@ -145,9 +147,13 @@ def train(model, log_name, n):
                 print("Switching to mixed ground and airborne starts at the next reset.")
 
         summary = summarize([fly(eval_env, model, seed) for seed in EVALUATION_SEEDS])
+        elapsed_s = time.monotonic() - started_at
+        minutes, seconds = divmod(int(elapsed_s), 60)
+        hours, minutes = divmod(minutes, 60)
         with open(os.path.join(train_folder, "ground_evaluations.jsonl"), "a") as stream:
-            stream.write(json.dumps(dict(step=time_steps, summary=summary), allow_nan=False) + "\n")
-        print(f"Ground evaluation: takeoff={summary['takeoff_rate']:.0%}, "
+            record = dict(step=time_steps, elapsed_s=elapsed_s, summary=summary)
+            stream.write(json.dumps(record, allow_nan=False) + "\n")
+        print(f"[{hours:02d}:{minutes:02d}:{seconds:02d}] Ground evaluation: takeoff={summary['takeoff_rate']:.0%}, "
               f"first gate={summary['first_gate_rate']:.0%}, mean gates={summary['mean_gates']:.2f}")
         print('Model saved at', models_dir + '/' + log_name + '/' + str(time_steps))
 

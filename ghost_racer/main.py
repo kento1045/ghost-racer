@@ -21,7 +21,7 @@ def run_sim(args, log, profile, on_progress=None):
     airframe = profile.settings.airframe.simulator_parameters()
     gates = [estimator_gate(g) for g in course["gates"]]
     target, start = launch(course, np.random.default_rng(args.seed))
-    detector = GateDetector(args.detector)
+    detector = GateDetector(args.detector, course=course)
     actor = Actor.load(args.actor) if args.actor else None
     initial_action = np.array([0.0, 0.0, 0.0, 0.35])
     action = initial_action.copy()

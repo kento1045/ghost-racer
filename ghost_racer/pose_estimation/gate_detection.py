@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
-from sim_env.vision import GATE_RGB
+from sim_env.fpv_camera import gate_rgb
 
 
 @dataclass
@@ -21,7 +21,8 @@ def color_bins(rgb):
 
 
 class GateDetector:
-    def __init__(self, model=None):
+    def __init__(self, model=None, course=None):
+        self.rgb = gate_rgb({} if course is None else course)
         self.table = None
         if model is not None:
             self.table = np.load(model, allow_pickle=False)
@@ -31,7 +32,7 @@ class GateDetector:
     def mask(self, rgb):
         if self.table is None:
             hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
-            hue = int(cv2.cvtColor(np.uint8([[GATE_RGB]]), cv2.COLOR_RGB2HSV)[0, 0, 0])
+            hue = int(cv2.cvtColor(np.uint8([[self.rgb]]), cv2.COLOR_RGB2HSV)[0, 0, 0])
             mask = cv2.inRange(hsv, (hue - 13, 65, 20), (hue + 13, 255, 255))
         else:
             mask = (self.table[color_bins(rgb)] >= 0.5).astype(np.uint8) * 255

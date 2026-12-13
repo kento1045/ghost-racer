@@ -3,10 +3,11 @@
         "min": [-5, -2, 0],
         "max": [8, 5, 3]
     },
+    "gate_rgb": [21, 122, 198],
     "gate_size": {
         "opening": [0.60, 0.60],
         "outer": [0.80, 0.80],
-        "depth": 0.07
+        "depth": 0.007
     },
     "gates": [
         {"center": [1.6, 0.0, 0.85], "yaw_deg": 0, "pitch_deg": 0, "roll_deg": 0},

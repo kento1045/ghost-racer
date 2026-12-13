@@ -91,6 +91,7 @@ function rotate(q,v){const u=q.slice(1),t=mul(cross(u,v),2);return add(v,add(mul
 function camera(){const p=state.position,q=state.quaternion;const f=rotate(q,[1,0,0]);if(cameraMode==='fpv'){const t=clamp(Number($('tilt').value)||0,0,60)*Math.PI/180;return {p:add(p,rotate(q,[.04,0,.05])),f:rotate(q,[Math.cos(t),0,Math.sin(t)]),r:rotate(q,[0,-1,0]),u:rotate(q,[-Math.sin(t),0,Math.cos(t)])};}let h=unit([f[0],f[1],0]);if(Math.hypot(...h)<.01)h=[1,0,0];const eye=add(p,add(mul(h,-3.4),[0,0,1.8])), forward=unit(sub(add(p,mul(h,1.3)),eye)), right=unit(cross(forward,[0,0,1]));return {p:eye,f:forward,r:right,u:cross(right,forward)};}
 let gateFaces = [];
 function buildGateFaces(course) {
+  const color = `rgb(${course.gate_rgb.join(",")})`;
   const {opening, outer, depth} = course.gate_size;
   const corners = (size, x) => {
     const [w, h] = size.map(v => v / 2);
@@ -110,8 +111,7 @@ function buildGateFaces(course) {
     const innerFront = ring(opening, -depth/2), innerBack = ring(opening, depth/2);
     for (let i = 0; i < 4; i++) {
       const j = (i+1) % 4;
-      for (const [a,b,color] of [[front,innerFront,'#f5a43e'], [back,innerBack,'#f5a43e'],
-                                 [front,back,'#b9762b'], [innerFront,innerBack,'#b9762b']]) {
+      for (const [a,b] of [[front,innerFront], [back,innerBack], [front,back], [innerFront,innerBack]]) {
         faces.push({points:[a[i],a[j],b[j],b[i]], color});
       }
     }

@@ -51,7 +51,10 @@ def test_rgb_motion_and_video(tmp_path, monkeypatch):
     sharp = FPVCamera(COURSE, exposure=0, **clean).render(trajectory, 0)
     blurred = FPVCamera(COURSE, **clean).render(trajectory, 0)
     assert np.any(sharp != blurred)
-    assert np.any(np.all(sharp == [245, 164, 62], axis=2))
+    assert np.any(np.all(sharp == COURSE["gate_rgb"], axis=2))
+    other_rgb = [48, 180, 72]
+    other = FPVCamera(dict(COURSE, gate_rgb=other_rgb), exposure=0, **clean).render(trajectory, 0)
+    assert np.any(np.all(other == other_rgb, axis=2))
     monkeypatch.chdir(tmp_path)
     path = camera.write_video(trajectory)
     assert path.parent == tmp_path

@@ -14,6 +14,13 @@ FPS = 60
 VIDEO_PREFIX = "analog_sim_"
 
 
+def gate_rgb(course):
+    rgb = course.get("gate_rgb", [21, 122, 198])
+    if not isinstance(rgb, list) or len(rgb) != 3 or any(type(c) is not int or not 0 <= c <= 255 for c in rgb):
+        raise ValueError("gate_rgb must contain three integers from 0 to 255")
+    return tuple(rgb)
+
+
 class FlightLog:
     """Capture the initial state and each completed physics step, without OpenCV."""
 
@@ -85,6 +92,7 @@ class Trajectory:
 
 def _gate_faces(course):
     import cv2
+    color = gate_rgb(course)
     size = course["gate_size"]
     faces, colors = [], []
     for gate in course["gates"]:
@@ -99,8 +107,7 @@ def _gate_faces(course):
             return np.array([[x,w,h], [x,-w,h], [x,-w,-h], [x,w,-h]]) @ rot.T + gate["center"]
 
         front, back, inner, rear = [ring(k, s) for k in ("outer", "opening") for s in (-1, 1)]
-        for a, b, color in ((front, inner, (245,164,62)), (back, rear, (245,164,62)),
-                            (front, back, (185,118,43)), (inner, rear, (185,118,43))):
+        for a, b in ((front, inner), (back, rear), (front, back), (inner, rear)):
             for i in range(4):
                 faces.append([a[i-1], a[i], b[i], b[i-1]])
                 colors.append(color)

@@ -52,6 +52,8 @@ export function viewer(host) {
   drone.add(new T.ArrowHelper(vec([1, 0, 0]), vec([0, 0, 0]), 0.19, 0xffce43, 0.05, 0.045));
   let paths, center, size, mode, focus;
   function load({ layout, runs }) {
+    const gateRgb = layout.gate_rgb ?? [21, 122, 198];
+    const gateColor = new T.Color(`rgb(${gateRgb.join(",")})`);
     course.traverse((obj) => {
       obj.geometry?.dispose();
       obj.material?.dispose();
@@ -68,13 +70,13 @@ export function viewer(host) {
       outer: [W, H],
       depth: d,
     } = layout.gate_size;
-    layout.gates.forEach((g, i) => {
+    layout.gates.forEach((g) => {
       const gate = new T.Group();
       gate.position.set(...g.center);
       gate.rotation.set(g.roll_deg * deg, -g.pitch_deg * deg, g.yaw_deg * deg, "ZYX");
       for (const s of [-1, 1]) {
-        box(gate, [d, (W - w) / 2, H], [0, (s * (W + w)) / 4, 0], i ? 0x53c6df : 0x36e1ae);
-        box(gate, [d, w, (H - h) / 2], [0, 0, (s * (H + h)) / 4], 0xe3f3ff);
+        box(gate, [d, (W - w) / 2, H], [0, (s * (W + w)) / 4, 0], gateColor);
+        box(gate, [d, w, (H - h) / 2], [0, 0, (s * (H + h)) / 4], gateColor);
       }
       course.add(gate);
     });

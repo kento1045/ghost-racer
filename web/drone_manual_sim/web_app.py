@@ -16,7 +16,7 @@ PROJECT_ROOT = ROOT.parents[1]
 SIMULATOR_ROOT = PROJECT_ROOT / "sim_env"
 sys.path.insert(0, str(PROJECT_ROOT))
 from sim_env.simulator import DroneSimulator
-from sim_env.fpv_camera import FlightLog
+from sim_env.fpv_camera import FlightLog, gate_rgb
 
 TIMEOUT = 0.35
 
@@ -136,11 +136,11 @@ async def run_physics(session, ws):
 
 
 async def index(request):
-    return web.FileResponse(ROOT / "index.html")
+    return web.FileResponse(ROOT / "index.html", headers={"Cache-Control": "no-cache"})
 
 
 async def javascript(request):
-    return web.FileResponse(ROOT / "app.js")
+    return web.FileResponse(ROOT / "app.js", headers={"Cache-Control": "no-cache"})
 
 
 async def send_log(ws, log):
@@ -207,7 +207,8 @@ def main():
     DroneSimulator(args.model, args.hz)  # Validate before starting the server.
     app = web.Application()
     with args.course.open(encoding="utf-8") as stream:
-        app["course"] = json.load(stream)
+        course = json.load(stream)
+    app["course"] = {**course, "gate_rgb": list(gate_rgb(course))}
     app["model"] = args.model
     app["hz"] = args.hz
     app.add_routes([web.get("/", index), web.get("/app.js", javascript),

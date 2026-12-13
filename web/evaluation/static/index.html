@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="ja">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Ghost Racer · 飛行評価</title>
+  <link rel="stylesheet" href="style.css" />
+  <script type="importmap">
+    { "imports": { "three": "/modules/three.js" } }
+  </script>
+  <script defer src="/plotly.js"></script>
+  <script type="module" src="app.js"></script>
+  <header><strong>◈　GHOST RACER</strong>　 /　飛行評価</header>
+  <main>
+    <section id="tools">
+      <label>チェックポイント<select id="model"></select></label>
+      <label>コース<select id="course"></select></label>
+      <button id="run" disabled>評価を実行 ▶</button>
+      <label>保存済みの評価<select id="saved"></select></label>
+    </section>
+    <p id="status" role="status">読み込み中…　初回は Three.js の取得にネット接続が必要です。</p>
+    <div id="report" hidden>
+      <div id="metrics"></div>
+      <div id="workspace">
+        <section>
+          <div class="bar">
+            <b>飛行軌跡</b><label><input id="all" type="checkbox" checked />一覧の軌跡</label>
+            <select id="camera" aria-label="視点">
+              <option>自由視点</option>
+              <option>俯瞰</option>
+              <option>側面</option>
+              <option>追従</option>
+              <option>FPV</option>
+            </select>
+          </div>
+          <div id="view">
+            <span id="hud"></span><small>🟡 選択中　🟢 完走　🔴 失敗　● 衝突時の機体中心</small>
+          </div>
+          <div class="bar">
+            <button id="back" title="前のステップ">◀︎│</button><button id="play">▶</button
+            ><button id="next" title="次のステップ">│▶︎</button>
+            <input type="range" id="seek" min="0" value="0" aria-label="再生位置" />
+            <output id="time"></output
+            ><select id="speed" aria-label="再生速度">
+              <option>0.1×</option>
+              <option>0.25×</option>
+              <option>0.5×</option>
+              <option selected>1×</option>
+              <option>2×</option>
+            </select>
+          </div>
+        </section>
+        <section>
+          <div class="bar">
+            <b>試行一覧</b
+            ><select id="filter" aria-label="終了理由"></select>
+          </div>
+          <div id="list">
+            <table>
+              <thead>
+                <tr>
+                  <th>表示</th>
+                  <th>Seed</th>
+                  <th>通過</th>
+                  <th>秒</th>
+                  <th>終了理由</th>
+                </tr>
+              </thead>
+              <tbody id="rows"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+      <section>
+        <nav id="tabs"></nav>
+        <div id="plot"></div>
+      </section>
+    </div>
+  </main>
+</html>

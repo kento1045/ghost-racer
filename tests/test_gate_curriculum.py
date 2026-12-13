@@ -120,3 +120,21 @@ def test_center_crossing_collects_gate_bonus():
     assert not terminated and not truncated
     assert info["gate_passed"] and env.target == 1
     assert reward == pytest.approx(10 - info["gate_distance"] / env.opening_half[0])
+
+
+def test_replay_preserves_evaluation_and_records_each_step():
+    env = RaceEnv(VEHICLE, COURSE)
+    try:
+        baseline = fly(env, Idle(), seed=1)
+        recorded = fly(env, Idle(), seed=1, record=True)
+        frames = json.loads(json.dumps(recorded, allow_nan=False)).pop("frames")
+        assert recorded.pop("frames") == frames
+        assert recorded == baseline
+        assert len(frames) == baseline["steps"] + 1
+        assert frames[0]["p"] == baseline["start"]["position"]
+        assert frames[0]["q"] == baseline["start"]["quaternion"]
+        assert frames[-1]["t"] == baseline["elapsed_s"]
+        assert sum(f["reward"] for f in frames) == pytest.approx(baseline["reward"])
+        assert all(f["action"] == [0, 0, 0, -1] for f in frames)
+    finally:
+        env.close()

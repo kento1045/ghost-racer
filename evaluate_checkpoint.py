@@ -44,10 +44,22 @@ def practice_pass_rate(env, model):
     return passes / len(EVALUATION_SEEDS)
 
 
-def fly(env, model, seed):
+def snapshot(env, reward=0., passed=False):
+    sim = env.simulator
+    pos = sim.get_position()
+    return dict(t=sim.get_time(), p=pos.tolist(), q=sim.get_quaternion().tolist(),
+                v=sim.get_velocity().tolist(), az=float(sim.body_accel_z),
+                action=env.previous_action.tolist(), reward=float(reward),
+                target=int(env.target) + 1, passed=bool(passed),
+                distance=float(np.linalg.norm(pos - env.centers[env.target])))
+
+
+def fly(env, model, seed, *, record=False):
     start = ground_start(env, seed)
     obs, _ = env.reset(seed=seed, options={"target": 0, "initial_state": start})
     sim = env.simulator
+    if record:
+        frames = [snapshot(env)]
     speeds, accelerations, jerks, gate_distances = [], [], [], []
     reward_sum = 0.
     first_gate = None
@@ -55,6 +67,8 @@ def fly(env, model, seed):
     while True:
         action, _ = model.predict(obs, deterministic=True)
         obs, reward, terminated, truncated, info = env.step(action)
+        if record:
+            frames.append(snapshot(env, reward, info["gate_passed"]))
         reward_sum += reward
         speeds.append(float(np.linalg.norm(sim.get_velocity())))
         accelerations.append(abs(sim.body_accel_z))
@@ -81,6 +95,8 @@ def fly(env, model, seed):
             metrics["mean_" + name] = mean(values)
             metrics["max_" + name] = max(values)
         run["finish_metrics"] = metrics
+    if record:
+        run["frames"] = frames
     return run
 
 
@@ -97,7 +113,7 @@ def summarize(runs):
                 finisher_averages={k: mean(m[k] for m in finished) for k in finished[0]} if finished else None)
 
 
-def evaluate(checkpoint, course=None):
+def evaluate(checkpoint, course=None, *, record=False):
     options = checkpoint.parent / "options.json"
     if course is None:
         course = checkpoint.parent / "course.json"
@@ -107,7 +123,7 @@ def evaluate(checkpoint, course=None):
     env = RaceEnv(options, course, lambda_perc=config.get("TrainConfig", {}).get("lambda_perc", 0.0))
     try:
         model = PPO.load(checkpoint, device="cpu")
-        runs = [fly(env, model, seed) for seed in EVALUATION_SEEDS]
+        runs = [fly(env, model, seed, record=record) for seed in EVALUATION_SEEDS]
         return dict(checkpoint=str(checkpoint), course=str(course), target_gates=2 * len(env.gates),
                     summary=summarize(runs), runs=runs)
     finally:

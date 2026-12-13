@@ -1,0 +1,63 @@
+{
+    "model_name": "tinywhoop_65mm_m0",
+    "TrainConfig": {
+        "pretrained_model": "models/tinywhoop_65mm_curriculum/12000000.zip",
+        "total_timesteps": 50000000,
+        "lambda_perc": 0.01,
+        "gate_bonus": 10.0,
+        "takeoff_grace_s": 2.0,
+        "takeoff_climb_reward": 1.0,
+        "takeoff_bonus": 3.0,
+        "takeoff_failure_penalty": 12.0,
+        "pre_takeoff_penalty_scale": 0.2,
+        "first_gate_curriculum": true,
+        "promotion_pass_rate": 0.8
+    },
+    "PPOConfig": {
+        "activation_fn": "tanh",
+        "pi": [64, 64, 64],
+        "vf": [256, 256, 256],
+        "log_std_init": 0,
+        "n_steps": 2000,
+        "batch_size": 250,
+        "n_epochs": 10,
+        "gamma": 0.999,
+        "ent_coef": 0.001
+    },
+    "camera_tilt_deg": 40,
+    "mass": 0.025,
+    "max_thrust": 1.45,
+    "gravity": 9.80665,
+    "expo": {
+        "roll": 0.05,
+        "pitch": 0.05,
+        "yaw": 0.04
+    },
+    "max_rate": {
+        "roll": 520.0,
+        "pitch": 420.0,
+        "yaw": 400.0
+    },
+    "rate_time_constant": {
+        "roll": 0.004,
+        "pitch": 0.004,
+        "yaw": 0.004
+    },
+    "thrust_time_constant": 0.004,
+    "physics": {
+        "max_step_s": 0.01,
+        "throttle_exponent": 1.5,
+        "max_angular_acceleration_deg_s2": {
+            "roll": 9000.0,
+            "pitch": 9000.0,
+            "yaw": 4500.0
+        },
+        "min_rate_authority": 0.2,
+        "linear_drag_kg_s": [0.004, 0.004, 0.008],
+        "quadratic_drag_kg_m": [0.0009, 0.0009, 0.0014],
+        "axial_thrust_gain": 0.08,
+        "lateral_thrust_gain": 0.05,
+        "thrust_speed_scale_m_s": 4.0,
+        "floor_friction_coefficient": 0.45
+    }
+}

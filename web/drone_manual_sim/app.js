@@ -9,11 +9,40 @@ let control=zero.slice(), valid=false, socket, cameraMode='chase', lastSend=0, r
 const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
 function send(type,values){if(socket?.readyState===WebSocket.OPEN)socket.send(JSON.stringify({type,values}));}
 function stop(){send('disarm');valid=false;control=zero.slice();}
+let loggingFPV = false;
+function fpvLogStatus(active, message) {
+  loggingFPV = active;
+  $('tilt').disabled = active;
+  $('fpvLog').disabled = socket.readyState !== WebSocket.OPEN;
+  $('fpvLog').textContent = active ? '記録終了・NPZ保存' : 'FPVログ記録開始';
+  $('fpvStatus').textContent = message;
+}
+$('fpvLog').onclick = () => {
+  $('fpvLog').disabled = true;
+  send(loggingFPV ? 'fpv_stop' : 'fpv_start', clamp(Number($('tilt').value)||0, 0, 60));
+};
 function connect(){
   let appliedModelRevision = null;
   socket=new WebSocket(`${location.protocol==='https:'?'wss':'ws'}://${location.host}/ws`);
-  socket.onopen=()=>{$('reloadModel').disabled=false;$('network').textContent='サーバー接続済み';$('network').className='status armed';};
-  socket.onmessage=e=>{const data=JSON.parse(e.data);if(data.type==='course'){
+  socket.onopen=()=>{$('fpvLog').disabled=false;$('reloadModel').disabled=false;$('network').textContent='サーバー接続済み';$('network').className='status armed';};
+  socket.onmessage=e=>{
+    if (e.data instanceof Blob) {
+      const url = URL.createObjectURL(e.data);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'flight.npz';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      fpvLogStatus(false, 'FPVログをダウンロードしました。');
+      return;
+    }
+    const data=JSON.parse(e.data);
+    if (data.type === 'fpv_log') {
+      const active = data.status === 'recording';
+      fpvLogStatus(active, active ? 'FPVログ記録中（ARM中のみ）' : '飛行データがありません。');
+      return;
+    }
+    if(data.type==='course'){
       gateFaces = buildGateFaces(data.course);
       return;
     }
@@ -23,7 +52,7 @@ function connect(){
       appliedModelRevision = data.model_revision;
     }
     state=data;updateTelemetry();if(recording){if(log.length>=30000){finishRecording();return;}log.push([state.time,...state.control,...state.position,...state.quaternion,...state.velocity,...state.angular_velocity,Number(state.armed),state.dropped_steps].join(','));}};
-  socket.onclose=()=>{$('reloadModel').disabled=true;state.armed=false;valid=false;$('network').textContent='切断 / 再接続中';$('network').className='status';setTimeout(connect,1000);};
+  socket.onclose=()=>{if(loggingFPV)fpvLogStatus(false,'接続が切れたためFPVログを保存できませんでした。');$('fpvLog').disabled=true;$('reloadModel').disabled=true;state.armed=false;valid=false;$('network').textContent='切断 / 再接続中';$('network').className='status';setTimeout(connect,1000);};
   socket.onerror=()=>socket.close();
 }
 function readPads(){try{return Array.from(navigator.getGamepads?.()||[]).filter(Boolean);}catch{return [];}}

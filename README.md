@@ -51,5 +51,22 @@ cd /Users/kento/Documents/projects/ghost-racer
 manual-simにアクセルする。
 [http://127.0.0.1:8767/](http://127.0.0.1:8767/) 
 
+### FPV動画の生成
+
+manual-sim で「FPVログ記録開始」を押して飛行し、「記録終了・NPZ保存」で
+`flight.npz` をダウンロードします。記録対象はARM中のシミュレーション時間です。
+RESET・機体設定の再読み込みでも記録が終了します。タブを閉じる前に保存してください。
+
+プロジェクト直下で以下を実行します（ログのパスは保存先に合わせて変更）。
+
+```sh
+.venv/bin/python -m pip install opencv-python-headless imageio-ffmpeg
+.venv/bin/python -m sim_env.fpv_camera --log ~/Downloads/flight.npz
+```
+
+実行したディレクトリに変換開始時のローカル日時を付けて `analog_sim_YYYYMMDD_HHMMSS_ffffff.mp4` を保存します（末尾6桁はマイクロ秒）。
+UIなしで640×480・60 FPS固定のMP4を生成します。標準は露光1/120秒・8サンプルです。
+`--exposure 0` でブラーを無効化できます。ノイズなどの調整は `--help` を参照してください。
+
 ## 仕様書
 [技術仕様書](docs/)

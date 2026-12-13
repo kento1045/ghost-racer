@@ -16,12 +16,14 @@ PROJECT_ROOT = ROOT.parents[1]
 SIMULATOR_ROOT = PROJECT_ROOT / "sim_env"
 sys.path.insert(0, str(PROJECT_ROOT))
 from sim_env.simulator import DroneSimulator
+from sim_env.fpv_camera import FlightLog
 
 TIMEOUT = 0.35
 
 
 class FlightSession:
     def __init__(self, model, hz):
+        self.flight_log = None
         self.model_path = model
         self.reload_status = ""
         self.model_revision = 0
@@ -90,6 +92,8 @@ class FlightSession:
             throttle=1000.0 + 1000.0 * throttle,
         )
         self.sim.update()
+        if self.flight_log is not None:
+            self.flight_log.append(self.sim, throttle)
         self.ground = bool(self.sim.get_position()[2] <= 0)
 
     def snapshot(self):
@@ -139,6 +143,13 @@ async def javascript(request):
     return web.FileResponse(ROOT / "app.js")
 
 
+async def send_log(ws, log):
+    if len(log.rows) < 2:
+        await ws.send_json({"type": "fpv_log", "status": "empty"})
+        return
+    await ws.send_bytes(await asyncio.to_thread(log.encode))
+
+
 async def websocket(request):
     # Only the local page may open this endpoint in a browser.
     origin = request.headers.get("Origin")
@@ -149,13 +160,28 @@ async def websocket(request):
     session = FlightSession(request.app["model"], request.app["hz"])
     await ws.send_json({"type": "course", "course": request.app["course"]})
     task = asyncio.create_task(run_physics(session, ws))
+    export = None
     try:
         async for msg in ws:
             if msg.type == web.WSMsgType.TEXT:
                 try:
                     data = json.loads(msg.data)
-                    if isinstance(data, dict):
-                        session.receive(data)
+                    if not isinstance(data, dict):
+                        continue
+                    kind = data.get("type")
+                    if kind == "fpv_start":
+                        if session.flight_log is None and (export is None or export.done()):
+                            tilt = float(data.get("values", session.sim.camera_tilt_deg))
+                            if not 0 <= tilt <= 60:
+                                raise ValueError("Invalid tilt")
+                            session.flight_log = FlightLog(request.app["course"], session.sim.model_config, tilt)
+                            session.flight_log.append(session.sim, session.control[3])
+                            await ws.send_json({"type": "fpv_log", "status": "recording"})
+                        continue
+                    if session.flight_log is not None and kind in ("fpv_stop", "reset", "reload_model"):
+                        export = asyncio.create_task(send_log(ws, session.flight_log))
+                        session.flight_log = None
+                    session.receive(data)
                 except (ValueError, TypeError, OverflowError):
                     session.stop("INVALID MESSAGE")
             elif msg.type == web.WSMsgType.ERROR:
@@ -165,6 +191,9 @@ async def websocket(request):
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError, ConnectionError):
             await task
+        if export is not None:
+            with contextlib.suppress(ConnectionError):
+                await export
     return ws
 
 

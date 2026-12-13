@@ -39,6 +39,7 @@ class DroneSimulator:
         with open(model_path, "r", encoding="utf-8") as model_file:
             model = json.load(model_file)
 
+        self.model_config = model
         self.camera_tilt_deg = model["camera_tilt_deg"]
         self.mass = self._positive_number(model["mass"], "mass")
         self.gravity = self._positive_number(model["gravity"], "gravity")

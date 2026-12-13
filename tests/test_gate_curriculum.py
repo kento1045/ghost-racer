@@ -23,22 +23,71 @@ def test_ground_wait_is_a_failure():
     run = fly(env, Idle(), seed=1)
     assert run["reason"] == "takeoff_failure"
     assert run["elapsed_s"] == env.takeoff_grace
-    assert run["reward"] == -10
+    assert run["reward"] == -12
     summary = summarize([run])
     assert summary["takeoff_rate"] == summary["first_gate_rate"] == 0
 
 
-def test_legacy_checkpoint_keeps_its_reward_and_timeout(tmp_path):
+@pytest.mark.parametrize("training, reason, reward", [
+    ({"lambda_perc": 0.01}, "time_limit", 0),
+    ({"takeoff_grace_s": 2.0}, "takeoff_failure", -10),
+])
+def test_legacy_checkpoint_keeps_its_reward_and_timeout(tmp_path, training, reason, reward):
     options = json.loads(VEHICLE.read_text())
-    options["TrainConfig"] = {"lambda_perc": 0.01}
+    options["TrainConfig"] = training
     vehicle = tmp_path / "options.json"
     vehicle.write_text(json.dumps(options))
     env = RaceEnv(vehicle, COURSE)
     env.time_limit = 2.1
     run = fly(env, Idle(), seed=1)
-    assert run["reason"] == "time_limit"
-    assert run["reward"] == 0
+    assert run["reason"] == reason
+    assert run["reward"] == reward
     assert env.gate_bonus == 1
+
+
+def test_takeoff_rewards_only_new_peaks_and_first_crossing_per_episode():
+    env = RaceEnv(VEHICLE, COURSE)
+    for _ in range(2):
+        env.reset(options={"initial_state": ground_start(env, 1)})
+        initial_distance = np.linalg.norm(env.centers[0] - env.simulator.get_position())
+        total = peak = 0.
+        # Climb a few cm, settle back on the floor, then climb past 10 cm.
+        for throttle in [0] * 5 + [-1] * 15 + [0] * 20:
+            _, reward, terminated, truncated, _ = env.step([0, 0, 0, throttle])
+            assert not terminated and not truncated
+            total += reward
+            position = env.simulator.get_position()
+            peak = max(peak, position[2])
+            progress = initial_distance - np.linalg.norm(env.centers[0] - position)
+            expected = min(peak / env.takeoff_height, 1.) + (3. if peak >= env.takeoff_height else 0.)
+            assert total - progress == pytest.approx(expected)
+        assert env.took_off
+
+
+@pytest.mark.parametrize("height, climb_steps, scale", [(0., 0, 0.2), (0., 20, 1.), (0.05, 0, 1.)])
+def test_only_ground_starts_get_reduced_penalties_before_takeoff(height, climb_steps, scale):
+    env = RaceEnv(VEHICLE, COURSE, lambda_perc=0.01)
+    start = dict(position=[0, 0, height], quaternion=[0, 0, 0, 1])
+    env.reset(options={"initial_state": start})
+    for _ in range(climb_steps):
+        env.step([0, 0, 0, 0])
+    before = env.simulator.get_position()
+    _, reward, _, _, info = env.step([0, 0, 1, -1])
+    end = env.simulator.get_position()
+    progress = np.linalg.norm(env.centers[0] - before) - np.linalg.norm(env.centers[0] - end)
+    camera = env._camera_penalty(end)
+    angular = 0.001 * np.linalg.norm(env.simulator.get_angular_velocity())
+    assert camera > 0 and angular > 0
+    assert info["camera_penalty"] == pytest.approx(scale * camera)
+    assert reward == pytest.approx(progress - scale * (angular + camera))
+
+
+def test_crash_penalty_unchanged_during_takeoff():
+    env = RaceEnv(VEHICLE, COURSE)
+    env.reset(options={"initial_state": {"position": [0, 0, 0], "velocity": [0, 0, -3]}})
+    _, reward, terminated, _, info = env.step([0, 0, 0, -1])
+    assert terminated and info["reason"] == "ground_collision"
+    assert reward == -10
 
 
 def test_launch_stages_and_takeoff_tracking():

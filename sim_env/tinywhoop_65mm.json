@@ -5,6 +5,10 @@
         "lambda_perc": 0.01,
         "gate_bonus": 10.0,
         "takeoff_grace_s": 2.0,
+        "takeoff_climb_reward": 1.0,
+        "takeoff_bonus": 3.0,
+        "takeoff_failure_penalty": 12.0,
+        "pre_takeoff_penalty_scale": 0.2,
         "first_gate_curriculum": true,
         "promotion_pass_rate": 0.8
     },

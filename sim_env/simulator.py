@@ -302,6 +302,13 @@ class RaceEnv(gym.Env):
         self.takeoff_grace = training.get("takeoff_grace_s")
         if self.takeoff_grace is not None:
             self.takeoff_grace = DroneSimulator._positive_number(self.takeoff_grace, "takeoff_grace_s")
+        # Defaults preserve rewards when evaluating older checkpoints.
+        self.takeoff_climb_reward = float(training.get("takeoff_climb_reward", 0.0))
+        self.takeoff_bonus = float(training.get("takeoff_bonus", 0.0))
+        self.takeoff_failure_penalty = float(training.get("takeoff_failure_penalty", 10.0))
+        self.pre_takeoff_penalty_scale = DroneSimulator._fraction(
+            training.get("pre_takeoff_penalty_scale", 1.0), "pre_takeoff_penalty_scale"
+        )
         self.practice_first_gate = training.get("first_gate_curriculum", False)
         self.simulator = DroneSimulator(model_path)
         self.lambda_perc = float(lambda_perc)
@@ -428,6 +435,7 @@ class RaceEnv(gym.Env):
                                  quaternion=[np.cos(yaw/2), 0, 0, np.sin(yaw/2)])
         self.ground_start = self.simulator.get_position()[2] == 0.
         self.took_off = False
+        self.takeoff_peak = 0.
         self.previous_action = np.array([0, 0, 0, -1], dtype=np.float32)
         return self._observation(), {}
 
@@ -459,6 +467,18 @@ class RaceEnv(gym.Env):
             return 0.
         return self.lambda_perc * np.arccos(cosine)
 
+    def _update_takeoff(self, height):
+        """Reward only new height records up to the first takeoff."""
+        if not self.ground_start or self.took_off or height <= self.takeoff_peak:
+            return 0.
+        peak = min(height, self.takeoff_height)
+        reward = self.takeoff_climb_reward * (peak - self.takeoff_peak) / self.takeoff_height
+        self.takeoff_peak = peak
+        if height >= self.takeoff_height:
+            self.took_off = True
+            reward += self.takeoff_bonus
+        return reward
+
     def step(self, action):
         action = np.asarray(action)
         if (action.shape != (4,) or not np.isfinite(action).all()
@@ -487,8 +507,7 @@ class RaceEnv(gym.Env):
             reason = "ground_collision"
         elif np.any(end < self.arena_min) or np.any(end > self.arena_max):
             reason = "out_of_bounds"
-        if self.ground_start and end[2] >= self.takeoff_height:
-            self.took_off = True
+        takeoff_reward = self._update_takeoff(end[2])
         if reason is None and self.takeoff_grace is not None and sim.get_time() >= self.takeoff_grace:
             if self.ground_start and not self.took_off:
                 reason = "takeoff_failure"
@@ -498,7 +517,7 @@ class RaceEnv(gym.Env):
         gate_distance = None
         camera_penalty = 0.
         if terminated:
-            reward = -10.
+            reward = -self.takeoff_failure_penalty if reason == "takeoff_failure" else -10.
             passed = False
         elif passed:
             gate_distance = float(np.linalg.norm(after))
@@ -506,10 +525,13 @@ class RaceEnv(gym.Env):
             self.target = (self.target + 1) % len(self.gates)
         else:
             progress = np.linalg.norm(before) - np.linalg.norm(after)
-            camera_penalty = self._camera_penalty(end)
+            scale = self.pre_takeoff_penalty_scale if self.ground_start and not self.took_off else 1.
+            camera_penalty = scale * self._camera_penalty(end)
             reward = (min(progress, 99. * sim.dt)
-                      - 0.001 * np.linalg.norm(sim.get_angular_velocity())
+                      - scale * 0.001 * np.linalg.norm(sim.get_angular_velocity())
                       - camera_penalty)
+        if not terminated:
+            reward += takeoff_reward
         truncated = sim.get_time() >= self.time_limit and not terminated
         info = {"gate_passed": passed, "camera_penalty": float(camera_penalty),
                 "gate_distance": gate_distance, "reason": "time_limit" if truncated else reason}

@@ -58,6 +58,8 @@ def fly(env, model, seed, *, record=False):
     start = ground_start(env, seed)
     obs, _ = env.reset(seed=seed, options={"target": 0, "initial_state": start})
     sim = env.simulator
+    # Report the actual initial pose after dtype conversion and normalization.
+    start = dict(position=sim.get_position().tolist(), quaternion=sim.get_quaternion().tolist())
     if record:
         frames = [snapshot(env)]
     speeds, accelerations, jerks, gate_distances = [], [], [], []

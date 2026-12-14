@@ -21,23 +21,54 @@ def gate_rgb(course):
     return tuple(rgb)
 
 
+def _frame_count(duration):
+    # Include the last partial frame, ignoring accumulated clock roundoff.
+    return math.ceil(round(duration * FPS, 7))
+
+
 class FlightLog:
     """Capture the initial state and each completed physics step, without OpenCV."""
 
     def __init__(self, course, model, tilt_deg, seed=42):
-        self.metadata = json.dumps(dict(course=course, model=model, tilt_deg=tilt_deg, seed=seed))
+        self.metadata = json.dumps(dict(
+            course=course, model=model, tilt_deg=tilt_deg, seed=seed, fps=FPS,
+            clock="simulation seconds, paused while disarmed",
+            control_channels=["roll", "pitch", "yaw", "throttle"],
+            control_units="RC 1000-2000",
+            timing="control[i] applies from control_time[i] to time[i+1]. "
+                   "frame_time is the start of each rendered video frame."))
         self.rows = []
+        self.arm_events = []
 
-    def append(self, sim, throttle):
-        self.rows.append((sim.get_time(), *sim.get_position(), *sim.get_quaternion(),
-                          *sim.get_velocity(), *sim.get_angular_velocity(), throttle))
+    def record_arm(self, time, armed):
+        # Disarm and re-arm can share a timestamp while physics is paused.
+        if not self.arm_events or self.arm_events[-1][1] != armed:
+            self.arm_events.append((time, armed))
+
+    def append(self, sim, throttle, *, control=None, armed=True, dropped_steps=0):
+        if control is None:
+            control = (1500, 1500, 1500, 1000 + 1000 * throttle)
+        time = sim.get_time()
+        self.record_arm(time, armed)
+        self.rows.append((time, *sim.get_position(), *sim.get_quaternion(),
+                          *sim.get_velocity(), *sim.get_angular_velocity(), throttle,
+                          *control, armed, dropped_steps))
 
     def encode(self):
         data = np.asarray(self.rows)
+        time = data[:, 0]
+        events = np.asarray(self.arm_events)
+        frames = _frame_count(time[-1] - time[0])
         stream = io.BytesIO()
-        np.savez_compressed(stream, metadata=self.metadata, time=data[:, 0], position=data[:, 1:4],
+        # Row zero is the initial pose. Each later row contains the command
+        # applied at the preceding timestamp and the resulting telemetry.
+        np.savez_compressed(stream, metadata=self.metadata, time=time, position=data[:, 1:4],
                             quaternion=data[:, 4:8], velocity=data[:, 8:11],
-                            angular_velocity=data[:, 11:14], throttle=data[:, 14])
+                            angular_velocity=data[:, 11:14], throttle=data[:, 14],
+                            control_time=time[:-1], control=data[1:, 15:19],
+                            armed=data[:, 19].astype(bool), dropped_steps=data[:, 20].astype(np.int64),
+                            arm_time=events[:, 0], arm_state=events[:, 1].astype(bool),
+                            frame_time=time[0] + np.arange(frames) / FPS)
         return stream.getvalue()
 
 
@@ -71,8 +102,7 @@ class Trajectory:
 
     @property
     def frame_count(self):
-        # Include the last partial frame, ignoring accumulated clock roundoff.
-        return math.ceil(round(self.time[-1] * FPS, 7))
+        return _frame_count(self.time[-1])
 
     def sample(self, t):
         i = min(max(1, self.time.searchsorted(t)), len(self.time) - 1)

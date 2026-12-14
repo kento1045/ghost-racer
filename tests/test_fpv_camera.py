@@ -29,6 +29,28 @@ def test_physics_log_round_trip():
     assert trajectory.throttle[-1] == .4
 
 
+def test_log_control_and_video_use_same_simulation_clock():
+    sim = DroneSimulator()
+    sim.update()  # Start logging after time zero.
+    log = FlightLog(COURSE, sim.model_config, sim.camera_tilt_deg)
+    log.append(sim, 0, armed=False)
+    commands = [[1500, 1600, 1400, 1300], [1400, 1500, 1600, 1500]]
+    for rc in commands:
+        log.record_arm(sim.get_time(), True)
+        sim.set_control(*rc)
+        sim.update()
+        log.append(sim, (rc[3] - 1000) / 1000, control=rc, dropped_steps=2)
+        log.record_arm(sim.get_time(), False)
+    with np.load(io.BytesIO(log.encode()), allow_pickle=False) as data:
+        np.testing.assert_allclose(data["time"], [.01, .02, .03])
+        np.testing.assert_allclose(data["frame_time"], [.01, .01 + 1/60])
+        np.testing.assert_allclose(data["control_time"], [.01, .02])
+        np.testing.assert_array_equal(data["control"], commands)
+        np.testing.assert_array_equal(data["dropped_steps"], [0, 2, 2])
+        np.testing.assert_allclose(data["arm_time"], [.01, .01, .02, .02, .03])
+        np.testing.assert_array_equal(data["arm_state"], [False, True, False, True, False])
+
+
 def test_shortest_arc_and_clock():
     trajectory = Trajectory([3, 4], [[0, 0, 0], [2, 0, 0]],
                             [[1, 0, 0, 0], [-.5, 0, 0, -np.sqrt(.75)]], [0, 1])

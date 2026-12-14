@@ -1,0 +1,38 @@
+{
+    "model_name": "air65_ii_racing",
+    "specification": {
+        "vehicle": "BETAFPV Air65 II Racing, 0702 30000KV, GF 1207 3-B",
+        "battery": "LAVA II 1S 320mAh",
+        "mass_basis": "17.7 g dry + 8.2 g battery",
+        "sources": [
+            "https://betafpv.com/products/air65-ii-brushless-whoop-quadcopter",
+            "https://betafpv.com/products/lava-ii-1s-battery"
+        ],
+        "provisional": "Only mass and wheelbase are based on manufacturer specs. Thrust, inertia, aero, motor, response, camera and contact parameters are estimates."
+    },
+    "mass": 0.0259,
+    "gravity": 9.80665,
+    "camera_tilt_deg": 38,
+    "max_thrust": 1.45,
+    "max_rate": {"roll": 500, "pitch": 420, "yaw": 400},
+    "expo": {"roll": 0.05, "pitch": 0.05, "yaw": 0.04},
+    "rate_time_constant": {"roll": 0.02, "pitch": 0.02, "yaw": 0.025},
+    "rotorpy": {
+        "wheelbase_m": 0.065,
+        "inertia_kg_m2": [0.000009, 0.000011, 0.000017],
+        "rotor_speed_max_rad_s": 10500,
+        "torque_thrust_ratio_m": 0.003,
+        "tau_m": 0.006,
+        "k_d": 2e-7,
+        "k_z": 4e-7,
+        "k_flap": 1e-10,
+        "k_h": 0.00001
+    },
+    "physics": {
+        "max_angular_acceleration_deg_s2": {"roll": 9000, "pitch": 9000, "yaw": 4500},
+        "max_step_s": 0.005,
+        "throttle_exponent": 1.5,
+        "quadratic_drag_kg_m": [0.0009, 0.0009, 0.0014],
+        "floor_friction_coefficient": 0.45
+    }
+}
